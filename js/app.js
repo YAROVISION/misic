@@ -24,6 +24,8 @@ class App {
         this.isDraggingSeek = false;
         this.isPageHidden = document.hidden;
         this.lastMouseReveal = 0;
+        this.swallowNextClick = false;
+        this.swallowClickTimer = null;
 
         // Artwork & favorites state
         this.artworkFitMode = 'cover';
@@ -367,7 +369,9 @@ class App {
             }
         });
 
-        window.addEventListener('mousemove', () => {
+        // Reveal UI only on real mouse movement (never on mobile touch compatibility mousemove)
+        window.addEventListener('pointermove', (e) => {
+            if (e.pointerType !== 'mouse') return;
             const now = Date.now();
             if (now - this.lastMouseReveal < 100) return;
             this.lastMouseReveal = now;
@@ -377,6 +381,26 @@ class App {
         window.addEventListener('wheel', () => {
             this.showUI();
         }, { passive: true });
+
+        // Capture-phase guard: swallows the browser's synthesized click from the first
+        // wake-up tap so tap #1 only reveals the UI and tap #2 interacts with controls.
+        window.addEventListener('click', (e) => {
+            if (this.swallowNextClick) {
+                this.swallowNextClick = false;
+                clearTimeout(this.swallowClickTimer);
+                e.preventDefault();
+                e.stopPropagation();
+                e.stopImmediatePropagation();
+            }
+        }, true);
+
+        // Clear any leftover wake-up click guard as soon as a genuine second press begins
+        window.addEventListener('pointerdown', () => {
+            if (!this.isUiHidden && this.swallowNextClick) {
+                this.swallowNextClick = false;
+                clearTimeout(this.swallowClickTimer);
+            }
+        }, true);
 
         // 4. Screen Tap / Click anywhere on background
         let pointerStart = null;
@@ -407,13 +431,21 @@ class App {
             const wokeUI = pointerStart.wokeUI;
             pointerStart = null;
 
+            if (wokeUI) {
+                // Distinguish a tap from a 3D camera orbit drag while UI is hidden
+                if (dt < 500 && dist < 16) {
+                    this.swallowNextClick = true;
+                    clearTimeout(this.swallowClickTimer);
+                    this.swallowClickTimer = setTimeout(() => {
+                        this.swallowNextClick = false;
+                    }, 500);
+                    this.showUI();
+                }
+                return;
+            }
+
             // Distinguish quick tap (<350ms, <12px movement) from 3D camera orbit drag
             if (dt < 350 && dist < 12) {
-                if (wokeUI) {
-                    // First tap while UI is hidden reveals the player without accidentally pausing
-                    this.showUI();
-                    return;
-                }
                 if (!isInteractive(e.target)) {
                     this.audio.togglePlay();
                     this.showTapFeedback(this.audio.isPlaying);
