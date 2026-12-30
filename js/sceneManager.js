@@ -25,8 +25,10 @@ export class SceneManager {
         this.sceneDuration = 16.0; // switch scene every 16 seconds or on drop
         this.dropCount = 0;
 
-        // Artwork texture
+        // Artwork texture & normalization state
         this.customArtworkTexture = null;
+        this.customArtworkSource = null;
+        this.artworkFitMode = 'cover'; // 'cover' | 'contain'
 
         // Three.js Core
         this.renderer = null;
@@ -57,20 +59,23 @@ export class SceneManager {
     }
 
     init() {
-        // Renderer
+        // Renderer (opaque sRGB buffer prevents premultiplied-alpha color loss in AdditiveBlending recordings)
         this.renderer = new THREE.WebGLRenderer({
             canvas: this.canvas,
             antialias: true,
-            alpha: true,
+            alpha: false,
             powerPreference: 'high-performance'
         });
         this.renderer.setSize(window.innerWidth, window.innerHeight);
         this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        this.renderer.outputColorSpace = THREE.SRGBColorSpace;
         this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
         this.renderer.toneMappingExposure = 1.15;
+        this.renderer.setClearColor(0x020308, 1);
 
         // Scene & Camera
         this.scene = new THREE.Scene();
+        this.scene.background = new THREE.Color(0x020308);
         this.scene.fog = new THREE.FogExp2(0x02030a, 0.0015);
 
         this.camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 3000);
@@ -405,6 +410,7 @@ export class SceneManager {
                 float halo = exp(-d * 4.67) * 0.3;
                 float alpha = (core + halo) * min(vTwinkle, 2.5);
                 gl_FragColor = vec4(vColor, alpha);
+                #include <colorspace_fragment>
             }
         `;
 
@@ -659,7 +665,8 @@ export class SceneManager {
 
         this.artDiscMat = new THREE.MeshBasicMaterial({
             map: this.artTexture,
-            side: THREE.DoubleSide
+            side: THREE.DoubleSide,
+            toneMapped: false
         });
         this.artDisc = new THREE.Mesh(discGeo, this.artDiscMat);
         this.artworkGroup.add(this.artDisc);
@@ -784,15 +791,131 @@ export class SceneManager {
     }
 
     /**
-     * Update center artwork from image URL or File
+     * Load image source with EXIF orientation support and render proportionally
+     * onto a high-resolution square canvas (zero stretching for any aspect ratio).
+     * Returns a 512x512 PNG data URL for syncing with UI / Media Session lock screen.
      */
-    setArtworkImage(url) {
-        new THREE.TextureLoader().load(url, (texture) => {
-            texture.colorSpace = THREE.SRGBColorSpace;
-            this.artDiscMat.map = texture;
-            this.artDiscMat.needsUpdate = true;
+    async setArtworkImage(fileOrUrl, fitMode = this.artworkFitMode, switchToScene = true) {
+        this.artworkFitMode = fitMode;
+
+        const source = await this.decodeImageSource(fileOrUrl);
+        if (!source) return null;
+
+        if (this.customArtworkSource && typeof this.customArtworkSource.close === 'function') {
+            this.customArtworkSource.close();
+        }
+        this.customArtworkSource = source;
+
+        const pngDataUrl = this.applyNormalizedArtworkTexture(source, fitMode);
+        if (switchToScene) {
             this.showScene('artwork', true);
+        }
+        return pngDataUrl;
+    }
+
+    setArtworkFitMode(fitMode) {
+        if (fitMode !== 'cover' && fitMode !== 'contain') return null;
+        this.artworkFitMode = fitMode;
+        if (!this.customArtworkSource) return null;
+        return this.applyNormalizedArtworkTexture(this.customArtworkSource, fitMode);
+    }
+
+    async decodeImageSource(fileOrUrl) {
+        if (fileOrUrl instanceof Blob && typeof createImageBitmap === 'function') {
+            try {
+                return await createImageBitmap(fileOrUrl, { imageOrientation: 'from-image' });
+            } catch (_) {
+                // Fallback to HTMLImageElement below
+            }
+        }
+
+        const isBlob = fileOrUrl instanceof Blob;
+        const url = isBlob ? URL.createObjectURL(fileOrUrl) : fileOrUrl;
+
+        return new Promise((resolve) => {
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.onload = async () => {
+                try {
+                    if (typeof img.decode === 'function') await img.decode();
+                } catch (_) {}
+                if (isBlob) URL.revokeObjectURL(url);
+                resolve(img);
+            };
+            img.onerror = () => {
+                if (isBlob) URL.revokeObjectURL(url);
+                resolve(null);
+            };
+            img.src = url;
         });
+    }
+
+    applyNormalizedArtworkTexture(source, fitMode = 'cover') {
+        const srcW = source.naturalWidth || source.width;
+        const srcH = source.naturalHeight || source.height;
+        if (!srcW || !srcH) return null;
+
+        const maxTex = this.renderer?.capabilities?.maxTextureSize || 2048;
+        const size = Math.min(1536, maxTex, Math.max(1024, Math.min(srcW, srcH)));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+
+        // Dark backdrop for transparent PNGs or contain letterboxing
+        ctx.fillStyle = '#080414';
+        ctx.fillRect(0, 0, size, size);
+
+        if (fitMode === 'contain') {
+            const scale = Math.min(size / srcW, size / srcH);
+            const dw = srcW * scale;
+            const dh = srcH * scale;
+            const dx = (size - dw) / 2;
+            const dy = (size - dh) / 2;
+            ctx.drawImage(source, 0, 0, srcW, srcH, dx, dy, dw, dh);
+        } else {
+            // Center-crop ('cover'): preserves exact 1:1 aspect ratio without stretching
+            const cropSize = Math.min(srcW, srcH);
+            const sx = (srcW - cropSize) / 2;
+            const sy = (srcH - cropSize) / 2;
+            ctx.drawImage(source, sx, sy, cropSize, cropSize, 0, 0, size, size);
+        }
+
+        const texture = new THREE.CanvasTexture(canvas);
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.generateMipmaps = true;
+        texture.minFilter = THREE.LinearMipmapLinearFilter;
+        texture.magFilter = THREE.LinearFilter;
+        texture.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+        texture.needsUpdate = true;
+
+        if (this.customArtworkTexture) {
+            this.customArtworkTexture.dispose();
+        }
+        this.customArtworkTexture = texture;
+        this.artDiscMat.map = texture;
+        this.artDiscMat.needsUpdate = true;
+
+        // Generate 512x512 PNG for Lock Screen Media Session metadata
+        try {
+            const previewCanvas = document.createElement('canvas');
+            previewCanvas.width = 512;
+            previewCanvas.height = 512;
+            const pCtx = previewCanvas.getContext('2d');
+            pCtx.imageSmoothingEnabled = true;
+            pCtx.imageSmoothingQuality = 'high';
+            pCtx.drawImage(canvas, 0, 0, 512, 512);
+            return previewCanvas.toDataURL('image/png');
+        } catch (_) {
+            return null;
+        }
+    }
+
+    resetClock() {
+        this.clock.getDelta();
     }
 
     setMode(mode) {
@@ -832,7 +955,7 @@ export class SceneManager {
             }
 
             const badge = document.getElementById('sceneBadge');
-            if (badge) {
+            if (badge && !document.body.classList.contains('ui-hidden')) {
                 const names = {
                     galaxy: '🌌 GALAXY WARP',
                     universe: '🌠 UNIVERSE NEBULA',
@@ -841,7 +964,8 @@ export class SceneManager {
                 };
                 badge.textContent = names[sceneKey] || sceneKey.toUpperCase();
                 badge.classList.add('show');
-                setTimeout(() => badge.classList.remove('show'), 2000);
+                clearTimeout(this.sceneBadgeTimer);
+                this.sceneBadgeTimer = setTimeout(() => badge.classList.remove('show'), 2000);
             }
         }
 

@@ -1,6 +1,8 @@
 /**
  * MAIN APP CONTROLLER
- * Initializes components, handles UI interactions, Drag & Drop, Keyboard shortcuts, and the render loop.
+ * Coordinates the frosted-glass player UI, full-screen 3D audio-reactive background,
+ * circular playlist playback, auto-hiding UI, custom aspect-safe artwork,
+ * full-color video recording, and mobile background playback optimization.
  */
 
 import { AudioManager } from './audioManager.js';
@@ -14,14 +16,26 @@ class App {
         this.scene = new SceneManager(this.canvas, this.audio);
         this.recorder = new VideoRecorder(this.canvas, this.audio);
 
+        // UI & interaction state
+        this.HUD_IDLE_DELAY = 3500;
         this.hudIdleTimer = null;
+        this.isUiHidden = false;
+        this.isPointerOverUI = false;
         this.isDraggingSeek = false;
+        this.isPageHidden = document.hidden;
+        this.lastMouseReveal = 0;
+
+        // Artwork & favorites state
+        this.artworkFitMode = 'cover';
+        this.cardArtworkObjectUrl = null;
+        this.favorites = this.loadFavorites();
 
         this.cacheDOM();
+        this.initDefaultUI();
         this.bindEvents();
         this.renderPlaylist();
 
-        // Preload initial track for instant playback on mobile
+        // Preload initial track for instant playback on mobile & desktop
         this.audio.loadTrack(0);
 
         // Start render loop
@@ -30,97 +44,305 @@ class App {
     }
 
     cacheDOM() {
-        // Top bar & buttons
-        this.topBar = document.getElementById('top-bar');
-        this.playerHud = document.getElementById('player-hud');
-        this.btnSceneToggle = document.getElementById('btnSceneToggle');
-        this.sceneDropdown = document.getElementById('sceneDropdown');
-        this.sceneOptItems = document.querySelectorAll('.scene-opt-item');
-        this.btnArtworkUpload = document.getElementById('btnArtworkUpload');
-        this.artworkInput = document.getElementById('artworkInput');
-        this.btnRecord = document.getElementById('btnRecord');
-        this.recordingModal = document.getElementById('recordingModal');
-        this.recTimerDisplay = document.getElementById('recTimerDisplay');
-        this.btnStopRecord = document.getElementById('btnStopRecord');
+        // Card & Header
+        this.playerCard = document.getElementById('player-card');
+        this.btnCollapseUI = document.getElementById('btnCollapseUI');
+        this.btnMoreMenu = document.getElementById('btnMoreMenu');
+        this.moreDropdown = document.getElementById('moreDropdown');
+        this.btnMenuArtwork = document.getElementById('btnMenuArtwork');
+        this.btnMenuRecord = document.getElementById('btnMenuRecord');
+        this.menuRecordLabel = document.getElementById('menuRecordLabel');
+        this.btnFullscreen = document.getElementById('btnFullscreen');
 
-        // Main controls
-        this.btnPlay = document.getElementById('btnPlay');
-        this.playIcon = document.getElementById('playIcon');
-        this.pauseIcon = document.getElementById('pauseIcon');
-        this.btnPrev = document.getElementById('btnPrev');
-        this.btnNext = document.getElementById('btnNext');
+        // Artwork & Favorite
+        this.cardArtworkWrapper = document.getElementById('cardArtworkWrapper');
+        this.cardArtworkImg = document.getElementById('cardArtworkImg');
+        this.btnFavorite = document.getElementById('btnFavorite');
+        this.artworkInput = document.getElementById('artworkInput');
+
+        // Track info & Timeline
+        this.hudTrackName = document.getElementById('hudTrackName');
+        this.hudTrackArtist = document.getElementById('hudTrackArtist');
         this.timeCurrent = document.getElementById('timeCurrent');
         this.timeTotal = document.getElementById('timeTotal');
         this.seekBarWrapper = document.getElementById('seekBarWrapper');
         this.seekFill = document.getElementById('seekFill');
         this.seekHandle = document.getElementById('seekHandle');
 
-        // Track Info
-        this.hudTrackName = document.getElementById('hudTrackName');
-        this.hudTrackArtist = document.getElementById('hudTrackArtist');
-        this.currentTrackLabel = document.getElementById('currentTrackLabel');
-        this.playlistCountBadge = document.getElementById('playlistCountBadge');
+        // Main transport controls
+        this.btnShuffle = document.getElementById('btnShuffle');
+        this.btnPrev = document.getElementById('btnPrev');
+        this.btnPlay = document.getElementById('btnPlay');
+        this.playIcon = document.getElementById('playIcon');
+        this.pauseIcon = document.getElementById('pauseIcon');
+        this.btnNext = document.getElementById('btnNext');
+        this.btnRepeat = document.getElementById('btnRepeat');
 
-        // Meter bars
+        // Action Pill Dock
+        this.btnPlaylistToggle = document.getElementById('btnPlaylistToggle');
+        this.playlistCountBadge = document.getElementById('playlistCountBadge');
+        this.btnSceneToggle = document.getElementById('btnSceneToggle');
+        this.btnRecord = document.getElementById('btnRecord');
+        this.btnSettingsToggle = document.getElementById('btnSettingsToggle');
+
+        // Equalizer bars inside Dock
         this.meterBass = document.getElementById('meterBass');
         this.meterMid = document.getElementById('meterMid');
         this.meterHigh = document.getElementById('meterHigh');
 
-        // Utilities
-        this.volumeSlider = document.getElementById('volumeSlider');
+        // Volume controls
         this.btnMute = document.getElementById('btnMute');
-        this.btnFullscreen = document.getElementById('btnFullscreen');
-        this.btnPlaylistToggle = document.getElementById('btnPlaylistToggle');
+        this.volumeSlider = document.getElementById('volumeSlider');
+        this.btnVolMax = document.getElementById('btnVolMax');
+
+        // Internal Sheets
         this.playlistDropdown = document.getElementById('playlistDropdown');
-        this.btnClosePlaylist = document.getElementById('btnClosePlaylist');
+        this.sceneDropdown = document.getElementById('sceneDropdown');
+        this.settingsDropdown = document.getElementById('settingsDropdown');
+        this.sheets = [this.playlistDropdown, this.sceneDropdown, this.settingsDropdown];
+        this.sheetCloseBtns = document.querySelectorAll('[data-close-sheet]');
+
+        // Playlist items & upload
         this.dropZone = document.getElementById('dropZone');
         this.audioFileInput = document.getElementById('audioFileInput');
         this.trackList = document.getElementById('trackList');
-        this.toast = document.getElementById('toast');
 
-        // Tap Feedback Indicator
+        // Scene & Settings controls
+        this.sceneOptItems = document.querySelectorAll('.scene-opt-item');
+        this.btnArtworkUpload = document.getElementById('btnArtworkUpload');
+        this.artworkFitBtns = document.querySelectorAll('#artworkFitControl .seg-btn');
+        this.btnSettingsRecord = document.getElementById('btnSettingsRecord');
+        this.btnSettingsFullscreen = document.getElementById('btnSettingsFullscreen');
+
+        // Recording Pill, Toast & Tap Feedback
+        this.recordingModal = document.getElementById('recordingModal');
+        this.recTimerDisplay = document.getElementById('recTimerDisplay');
+        this.btnStopRecord = document.getElementById('btnStopRecord');
+        this.toast = document.getElementById('toast');
         this.tapFeedback = document.getElementById('tapFeedback');
         this.tapPlaySvg = document.getElementById('tapPlaySvg');
         this.tapPauseSvg = document.getElementById('tapPauseSvg');
     }
 
+    initDefaultUI() {
+        // Set default generated cosmic artwork in the glass player card
+        const defaultArt = this.audio.getDefaultArtworkDataUrl();
+        if (defaultArt && this.cardArtworkImg) {
+            this.cardArtworkImg.src = defaultArt;
+        }
+        this.updateVolumeTrackVisual(parseFloat(this.volumeSlider.value));
+        this.updateRepeatButtonUI(this.audio.repeatMode);
+        this.updateShuffleButtonUI(this.audio.isShuffle);
+    }
+
+    loadFavorites() {
+        try {
+            const raw = localStorage.getItem('nasoloda_favorites');
+            return new Set(raw ? JSON.parse(raw) : []);
+        } catch (_) {
+            return new Set();
+        }
+    }
+
+    saveFavorites() {
+        try {
+            localStorage.setItem('nasoloda_favorites', JSON.stringify([...this.favorites]));
+        } catch (_) {}
+    }
+
+    updateFavoriteButtonUI() {
+        const track = this.audio.playlist[this.audio.currentIndex];
+        const isFav = track && this.favorites.has(track.id);
+        this.btnFavorite.classList.toggle('active', Boolean(isFav));
+    }
+
+    /* =========================================================================
+       INTERNAL SHEETS & MORE MENU MANAGEMENT
+       ========================================================================= */
+
+    hasOpenPanel() {
+        const sheetOpen = this.sheets.some(s => s && s.classList.contains('open'));
+        const moreOpen = this.moreDropdown && this.moreDropdown.classList.contains('open');
+        return sheetOpen || moreOpen;
+    }
+
+    openSheet(targetSheet) {
+        this.closeMoreMenu();
+        this.sheets.forEach(sheet => {
+            if (!sheet) return;
+            const shouldOpen = sheet === targetSheet && !sheet.classList.contains('open');
+            sheet.classList.toggle('open', shouldOpen);
+            sheet.setAttribute('aria-hidden', String(!shouldOpen));
+        });
+        this.resetHudIdleTimer();
+    }
+
+    closeAllSheets() {
+        this.sheets.forEach(sheet => {
+            if (!sheet) return;
+            sheet.classList.remove('open');
+            sheet.setAttribute('aria-hidden', 'true');
+        });
+        this.resetHudIdleTimer();
+    }
+
+    closeMoreMenu() {
+        if (this.moreDropdown) {
+            this.moreDropdown.classList.remove('open');
+        }
+    }
+
+    /* =========================================================================
+       AUTO-HIDE UI MANAGEMENT (SHOW / HIDE ALL ON-SCREEN CONTROLS)
+       ========================================================================= */
+
+    canHideUI() {
+        if (!this.audio.isPlaying) return false;
+        if (this.hasOpenPanel()) return false;
+        if (this.isDraggingSeek) return false;
+        if (this.isPointerOverUI) return false;
+        return true;
+    }
+
+    showUI() {
+        if (this.isUiHidden) {
+            this.isUiHidden = false;
+            document.body.classList.remove('ui-hidden');
+        }
+        this.resetHudIdleTimer();
+    }
+
+    hideUI(manual = false) {
+        if (!manual && !this.canHideUI()) return;
+        clearTimeout(this.hudIdleTimer);
+        this.closeAllSheets();
+        this.closeMoreMenu();
+        this.isUiHidden = true;
+        this.isPointerOverUI = false;
+        document.body.classList.add('ui-hidden');
+    }
+
+    resetHudIdleTimer() {
+        clearTimeout(this.hudIdleTimer);
+        if (this.canHideUI()) {
+            this.hudIdleTimer = setTimeout(() => {
+                this.hideUI(false);
+            }, this.HUD_IDLE_DELAY);
+        }
+    }
+
+    /* =========================================================================
+       EVENT BINDINGS
+       ========================================================================= */
+
     bindEvents() {
-        // 1. Play / Pause / Next / Prev
+        // 1. Main Playback Controls
         this.btnPlay.addEventListener('click', (e) => {
             e.stopPropagation();
             this.audio.togglePlay();
-            this.showTapFeedback(this.audio.isPlaying);
+            this.resetHudIdleTimer();
         });
+
         this.btnNext.addEventListener('click', (e) => {
             e.stopPropagation();
             this.audio.next();
+            this.resetHudIdleTimer();
         });
+
         this.btnPrev.addEventListener('click', (e) => {
             e.stopPropagation();
             this.audio.prev();
+            this.resetHudIdleTimer();
+        });
+
+        this.btnShuffle.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const active = this.audio.toggleShuffle();
+            this.updateShuffleButtonUI(active);
+            this.showToast(active ? 'Перемішування увімкнено' : 'Послідовне відтворення');
+        });
+
+        this.btnRepeat.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const mode = this.audio.toggleRepeat();
+            this.updateRepeatButtonUI(mode);
+            this.showToast(mode === 'one' ? 'Повтор поточного треку' : 'Повтор плейлиста по колу');
+        });
+
+        // Collapse card immediately (top-left chevron button)
+        this.btnCollapseUI.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.hideUI(true);
+        });
+
+        // Top-right More Menu
+        this.btnMoreMenu.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.moreDropdown.classList.toggle('open');
+            this.resetHudIdleTimer();
+        });
+
+        this.btnMenuArtwork.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.closeMoreMenu();
+            this.artworkInput.click();
+        });
+
+        this.btnMenuRecord.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.closeMoreMenu();
+            this.toggleRecording();
+        });
+
+        // Favorite toggle
+        this.btnFavorite.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const track = this.audio.playlist[this.audio.currentIndex];
+            if (!track) return;
+            if (this.favorites.has(track.id)) {
+                this.favorites.delete(track.id);
+                this.showToast('Видалено з улюблених');
+            } else {
+                this.favorites.add(track.id);
+                this.showToast('Додано в улюблені');
+            }
+            this.saveFavorites();
+            this.updateFavoriteButtonUI();
+        });
+
+        // Click artwork frame to upload custom photo
+        this.cardArtworkWrapper.addEventListener('click', (e) => {
+            if (e.target.closest('#btnFavorite')) return;
+            this.artworkInput.click();
         });
 
         // 2. Audio Callbacks
         this.audio.onPlayStateChange = (isPlaying) => {
             this.playIcon.style.display = isPlaying ? 'none' : 'block';
             this.pauseIcon.style.display = isPlaying ? 'block' : 'none';
+            if (isPlaying) {
+                this.resetHudIdleTimer();
+            } else {
+                clearTimeout(this.hudIdleTimer);
+                this.showUI();
+            }
         };
 
-        this.audio.onTrackChange = (track, index) => {
+        this.audio.onTrackChange = (track) => {
             this.hudTrackName.textContent = track.title;
-            this.hudTrackArtist.textContent = track.artist || 'Audio Track';
-            if (this.currentTrackLabel) {
-                this.currentTrackLabel.textContent = `${track.title} • ${track.artist || ''}`;
-            }
+            this.hudTrackArtist.textContent = track.artist || 'НАСОЛОДА';
+            this.updateFavoriteButtonUI();
             this.renderPlaylist();
-            this.showToast(`Відтворюється: ${track.title}`);
+            if (!this.isUiHidden) {
+                this.showToast(`Відтворюється: ${track.title}`);
+            }
         };
 
         this.audio.onTimeUpdate = (current, total) => {
             if (!this.isDraggingSeek) {
                 this.timeCurrent.textContent = this.formatTime(current);
                 this.timeTotal.textContent = this.formatTime(total);
-                const pct = total > 0 ? (current / total) * 100 : 0;
+                const pct = total > 0 ? Math.min(100, (current / total) * 100) : 0;
                 this.seekFill.style.width = `${pct}%`;
                 this.seekHandle.style.left = `${pct}%`;
             }
@@ -130,29 +352,68 @@ class App {
             this.scene.onBeatDrop();
         };
 
-        // 3. Screen Tap / Click anywhere on background to Play/Pause
+        // 3. Auto-hide UI Hover & Activity Listeners
+        this.playerCard.addEventListener('pointerenter', (e) => {
+            if (e.pointerType === 'mouse') {
+                this.isPointerOverUI = true;
+                clearTimeout(this.hudIdleTimer);
+            }
+        });
+
+        this.playerCard.addEventListener('pointerleave', (e) => {
+            if (e.pointerType === 'mouse') {
+                this.isPointerOverUI = false;
+                this.resetHudIdleTimer();
+            }
+        });
+
+        window.addEventListener('mousemove', () => {
+            const now = Date.now();
+            if (now - this.lastMouseReveal < 100) return;
+            this.lastMouseReveal = now;
+            this.showUI();
+        }, { passive: true });
+
+        window.addEventListener('wheel', () => {
+            this.showUI();
+        }, { passive: true });
+
+        // 4. Screen Tap / Click anywhere on background
         let pointerStart = null;
         const isInteractive = (target) => {
             if (!target) return false;
-            return !!target.closest('#player-hud, #top-bar, #playlistDropdown, #recordingModal, #toast, #sceneDropdown, #btnSceneToggle, .scene-opt-item, button, input, select, textarea, a, .playlist-item, .glass-btn, .seek-bar-wrapper');
+            return !!target.closest('#player-card, #recordingModal, #toast, button, input, select, textarea, a');
         };
 
         window.addEventListener('pointerdown', (e) => {
+            if (this.moreDropdown && !e.target.closest('.more-menu-wrap')) {
+                this.closeMoreMenu();
+            }
+            if (this.isUiHidden && !e.target.closest('#recordingModal')) {
+                pointerStart = { x: e.clientX, y: e.clientY, time: Date.now(), wokeUI: true };
+                return;
+            }
             if (isInteractive(e.target)) {
                 pointerStart = null;
                 return;
             }
-            pointerStart = { x: e.clientX, y: e.clientY, time: Date.now() };
+            pointerStart = { x: e.clientX, y: e.clientY, time: Date.now(), wokeUI: false };
         });
 
         window.addEventListener('pointerup', (e) => {
             if (!pointerStart) return;
             const dt = Date.now() - pointerStart.time;
             const dist = Math.hypot(e.clientX - pointerStart.x, e.clientY - pointerStart.y);
+            const wokeUI = pointerStart.wokeUI;
             pointerStart = null;
 
-            // Distinguish quick tap/click (<350ms, <12px movement) from 3D camera pan/drag
+            // Distinguish quick tap (<350ms, <12px movement) from 3D camera orbit drag
             if (dt < 350 && dist < 12) {
+                if (wokeUI) {
+                    // First tap while UI is hidden reveals the player without accidentally pausing
+                    this.showUI();
+                    return;
+                }
                 if (!isInteractive(e.target)) {
                     this.audio.togglePlay();
                     this.showTapFeedback(this.audio.isPlaying);
@@ -160,84 +421,121 @@ class App {
             }
         });
 
-        // 4. Seek Bar Scrubbing (Click & Touch Drag)
-        const handleSeek = (clientX) => {
+        // 5. Seek Bar Scrubbing (Pointer Events for Mouse & Touch)
+        const getSeekFraction = (clientX) => {
             const rect = this.seekBarWrapper.getBoundingClientRect();
-            const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-            this.seekFill.style.width = `${pct * 100}%`;
-            this.seekHandle.style.left = `${pct * 100}%`;
-            this.audio.seek(pct * this.audio.duration);
+            return Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
         };
 
-        this.seekBarWrapper.addEventListener('click', (e) => handleSeek(e.clientX));
+        const updateSeekVisual = (pct) => {
+            this.seekFill.style.width = `${pct * 100}%`;
+            this.seekHandle.style.left = `${pct * 100}%`;
+            const dur = this.audio.getDuration();
+            if (dur > 0) {
+                this.timeCurrent.textContent = this.formatTime(pct * dur);
+            }
+        };
 
-        this.seekBarWrapper.addEventListener('touchstart', (e) => {
+        this.seekBarWrapper.addEventListener('pointerdown', (e) => {
+            e.stopPropagation();
             this.isDraggingSeek = true;
-            if (e.touches.length > 0) handleSeek(e.touches[0].clientX);
-        }, { passive: true });
-
-        window.addEventListener('touchmove', (e) => {
-            if (this.isDraggingSeek && e.touches.length > 0) {
-                const rect = this.seekBarWrapper.getBoundingClientRect();
-                const pct = Math.max(0, Math.min(1, (e.touches[0].clientX - rect.left) / rect.width));
-                this.seekFill.style.width = `${pct * 100}%`;
-                this.seekHandle.style.left = `${pct * 100}%`;
-            }
-        }, { passive: true });
-
-        window.addEventListener('touchend', (e) => {
-            if (this.isDraggingSeek) {
-                this.isDraggingSeek = false;
-                if (e.changedTouches.length > 0) handleSeek(e.changedTouches[0].clientX);
-            }
+            clearTimeout(this.hudIdleTimer);
+            this.seekBarWrapper.setPointerCapture?.(e.pointerId);
+            updateSeekVisual(getSeekFraction(e.clientX));
         });
 
-        // Auto-unlock audio engine on first user interaction anywhere (mobile browser requirement)
+        this.seekBarWrapper.addEventListener('pointermove', (e) => {
+            if (!this.isDraggingSeek) return;
+            updateSeekVisual(getSeekFraction(e.clientX));
+        });
+
+        const finishSeek = (e) => {
+            if (!this.isDraggingSeek) return;
+            this.isDraggingSeek = false;
+            const pct = getSeekFraction(e.clientX);
+            updateSeekVisual(pct);
+            this.audio.seek(pct * this.audio.getDuration());
+            this.resetHudIdleTimer();
+        };
+
+        this.seekBarWrapper.addEventListener('pointerup', finishSeek);
+        this.seekBarWrapper.addEventListener('pointercancel', () => {
+            this.isDraggingSeek = false;
+            this.resetHudIdleTimer();
+        });
+
+        // Auto-unlock audio engine on first user gesture (mobile requirement)
         const unlockHandler = () => {
-            if (this.audio) {
-                this.audio.unlockAudio();
-            }
+            if (this.audio) this.audio.unlockAudio();
         };
         ['touchstart', 'touchend', 'pointerdown', 'click'].forEach(evt => {
             window.addEventListener(evt, unlockHandler, { once: true, passive: true });
         });
 
-        // 4. Volume
+        // 6. Volume Controls
         this.volumeSlider.addEventListener('input', (e) => {
-            this.audio.setVolume(parseFloat(e.target.value));
+            const val = parseFloat(e.target.value);
+            this.audio.setVolume(val);
+            this.updateVolumeTrackVisual(val);
+            this.resetHudIdleTimer();
         });
+
         this.btnMute.addEventListener('click', () => {
-            if (this.volumeSlider.value > 0) {
-                this.prevVolume = this.volumeSlider.value;
+            if (parseFloat(this.volumeSlider.value) > 0) {
+                this.prevVolume = parseFloat(this.volumeSlider.value);
                 this.volumeSlider.value = 0;
                 this.audio.setVolume(0);
+                this.updateVolumeTrackVisual(0);
             } else {
-                this.volumeSlider.value = this.prevVolume || 0.8;
-                this.audio.setVolume(parseFloat(this.volumeSlider.value));
+                const restored = this.prevVolume || 0.8;
+                this.volumeSlider.value = restored;
+                this.audio.setVolume(restored);
+                this.updateVolumeTrackVisual(restored);
             }
+            this.resetHudIdleTimer();
         });
 
-        // 5. Scene Selection Popover (Round button + clean dropdown)
+        this.btnVolMax.addEventListener('click', () => {
+            this.volumeSlider.value = 1;
+            this.audio.setVolume(1);
+            this.updateVolumeTrackVisual(1);
+            this.resetHudIdleTimer();
+        });
+
+        // 7. Dock Buttons & Internal Sheets
+        this.btnPlaylistToggle.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.openSheet(this.playlistDropdown);
+        });
+
         this.btnSceneToggle.addEventListener('click', (e) => {
             e.stopPropagation();
-            this.sceneDropdown.classList.toggle('open');
+            this.openSheet(this.sceneDropdown);
         });
 
+        this.btnSettingsToggle.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.openSheet(this.settingsDropdown);
+        });
+
+        this.sheetCloseBtns.forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                this.closeAllSheets();
+            });
+        });
+
+        // Scene Options
         this.sceneOptItems.forEach(item => {
             item.addEventListener('click', (e) => {
                 e.stopPropagation();
                 const mode = item.dataset.mode;
                 this.scene.setMode(mode);
                 this.updateSceneDropdownActive(mode);
-                this.sceneDropdown.classList.remove('open');
-                this.showToast(`Режим: ${item.textContent.trim()}`);
+                this.closeAllSheets();
+                const name = item.querySelector('.scene-opt-name')?.textContent || mode;
+                this.showToast(`Ефект: ${name}`);
             });
-        });
-
-        document.addEventListener('click', (e) => {
-            if (this.sceneDropdown && !this.sceneDropdown.contains(e.target) && e.target !== this.btnSceneToggle) {
-                this.sceneDropdown.classList.remove('open');
-            }
         });
 
         this.scene.onSceneSwitch = (key) => {
@@ -245,43 +543,83 @@ class App {
             this.updateSceneDropdownActive(activeMode);
         };
 
-        // 6. Artwork Upload
+        // 8. Custom Photo / Artwork Upload & Fit Mode
         this.btnArtworkUpload.addEventListener('click', () => {
             this.artworkInput.click();
         });
-        this.artworkInput.addEventListener('change', (e) => {
-            const file = e.target.files[0];
-            if (file) {
-                const url = URL.createObjectURL(file);
-                this.scene.setArtworkImage(url);
-                this.updateSceneDropdownActive('artwork');
-                this.showToast('Логотип завантажено в центральну сцену!');
+
+        this.artworkInput.addEventListener('change', async (e) => {
+            const file = e.target.files?.[0];
+            e.target.value = ''; // Allow re-selecting the same image
+            if (!file) return;
+
+            // Update card square artwork immediately (with object-fit: cover/contain)
+            if (this.cardArtworkObjectUrl) {
+                URL.revokeObjectURL(this.cardArtworkObjectUrl);
             }
+            this.cardArtworkObjectUrl = URL.createObjectURL(file);
+            this.cardArtworkImg.src = this.cardArtworkObjectUrl;
+
+            // Normalize proportionally onto 3D Artwork scene + Lock Screen Media Session
+            const pngDataUrl = await this.scene.setArtworkImage(file, this.artworkFitMode, true);
+            if (pngDataUrl) {
+                this.audio.setMediaSessionArtwork(pngDataUrl);
+            }
+
+            this.updateSceneDropdownActive('artwork');
+            this.closeAllSheets();
+            this.showToast('Фото завантажено без спотворень!');
         });
 
-        // 7. Video Recording
-        this.btnRecord.addEventListener('click', () => {
-            if (!this.recorder.isRecording) {
-                this.recorder.start();
-            } else {
-                this.recorder.stop();
-            }
+        this.artworkFitBtns.forEach(btn => {
+            btn.addEventListener('click', () => {
+                const fit = btn.dataset.fit;
+                if (!fit) return;
+                this.artworkFitMode = fit;
+
+                this.artworkFitBtns.forEach(b => b.classList.toggle('active', b === btn));
+                this.cardArtworkImg.classList.toggle('fit-cover', fit === 'cover');
+                this.cardArtworkImg.classList.toggle('fit-contain', fit === 'contain');
+
+                const pngDataUrl = this.scene.setArtworkFitMode(fit);
+                if (pngDataUrl) {
+                    this.audio.setMediaSessionArtwork(pngDataUrl);
+                }
+                this.showToast(fit === 'cover' ? 'Режим фото: Заповнити' : 'Режим фото: Вписати цілком');
+            });
         });
-        this.btnStopRecord.addEventListener('click', () => {
+
+        // 9. Video Recording
+        this.btnRecord.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.toggleRecording();
+        });
+
+        this.btnSettingsRecord.addEventListener('click', () => {
+            this.closeAllSheets();
+            this.toggleRecording();
+        });
+
+        this.btnStopRecord.addEventListener('click', (e) => {
+            e.stopPropagation();
             this.recorder.stop();
         });
 
         this.recorder.onStart = () => {
             this.btnRecord.classList.add('recording');
             this.btnRecord.title = 'Зупинити запис';
+            if (this.menuRecordLabel) this.menuRecordLabel.textContent = 'Зупинити запис';
             this.recordingModal.classList.add('active');
-            this.showToast('Запис відео розпочато (60 FPS)...');
+            // Collapse player card so user sees the live 3D visual clip clearly while recording
+            this.hideUI(true);
         };
 
         this.recorder.onStop = () => {
             this.btnRecord.classList.remove('recording');
-            this.btnRecord.title = 'Записати відео (60 FPS)';
+            this.btnRecord.title = 'Записати відеокліп (60 FPS)';
+            if (this.menuRecordLabel) this.menuRecordLabel.textContent = 'Записати відеокліп';
             this.recordingModal.classList.remove('active');
+            this.showUI();
             this.showToast('Відео збережено та завантажується!');
         };
 
@@ -292,27 +630,12 @@ class App {
             this.recTimerDisplay.textContent = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
         };
 
-        // 8. Playlist Dropdown Popover (Toggle & Outside Click)
-        this.btnPlaylistToggle.addEventListener('click', (e) => {
-            e.stopPropagation();
-            this.playlistDropdown.classList.toggle('open');
-        });
-        this.btnClosePlaylist.addEventListener('click', (e) => {
-            e.stopPropagation();
-            this.playlistDropdown.classList.remove('open');
-        });
-
-        document.addEventListener('click', (e) => {
-            if (!this.playlistDropdown.contains(e.target) && e.target !== this.btnPlaylistToggle) {
-                this.playlistDropdown.classList.remove('open');
-            }
-        });
-
-        // 9. Drag & Drop Audio Upload
+        // 10. Drag & Drop Audio Upload
         this.dropZone.addEventListener('click', () => this.audioFileInput.click());
         this.audioFileInput.addEventListener('change', async (e) => {
             if (e.target.files.length > 0) {
                 const added = await this.audio.addFiles(e.target.files);
+                e.target.value = '';
                 this.renderPlaylist();
                 this.showToast(`Додано ${added.length} трек(ів) до плейлиста`);
             }
@@ -340,22 +663,35 @@ class App {
             }
         });
 
-        // 10. Fullscreen Toggle
-        if (this.btnFullscreen) {
-            this.btnFullscreen.addEventListener('click', () => {
-                if (!document.fullscreenElement) {
-                    document.documentElement.requestFullscreen().catch(() => {});
-                } else {
-                    document.exitFullscreen().catch(() => {});
-                }
-            });
-        }
+        // 11. Fullscreen Toggle
+        const toggleFullscreen = () => {
+            this.closeMoreMenu();
+            this.closeAllSheets();
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen?.().catch(() => {});
+            } else {
+                document.exitFullscreen?.().catch(() => {});
+            }
+        };
 
-        // 11. Keyboard Shortcuts
+        if (this.btnFullscreen) this.btnFullscreen.addEventListener('click', toggleFullscreen);
+        if (this.btnSettingsFullscreen) this.btnSettingsFullscreen.addEventListener('click', toggleFullscreen);
+
+        // 12. Mobile Background Visibility Optimization
+        document.addEventListener('visibilitychange', () => {
+            this.isPageHidden = document.hidden;
+            if (!document.hidden) {
+                this.scene.resetClock();
+            }
+        });
+
+        // 13. Keyboard Shortcuts
         window.addEventListener('keydown', (e) => {
             if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') return;
 
-            if (e.code === 'Space' || e.key === ' ' || e.keyCode === 32) {
+            this.showUI();
+
+            if (e.code === 'Space' || e.key === ' ') {
                 e.preventDefault();
                 if (document.activeElement && typeof document.activeElement.blur === 'function') {
                     document.activeElement.blur();
@@ -368,9 +704,15 @@ class App {
             } else if (e.code === 'ArrowLeft') {
                 e.preventDefault();
                 this.audio.prev();
+            } else if (e.key === 'Escape') {
+                if (this.hasOpenPanel()) {
+                    this.closeAllSheets();
+                    this.closeMoreMenu();
+                } else {
+                    this.hideUI(true);
+                }
             } else if (e.key === 'f' || e.key === 'F') {
-                if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
-                else document.exitFullscreen().catch(() => {});
+                toggleFullscreen();
             } else if (e.key === '1') {
                 this.scene.setMode('galaxy');
             } else if (e.key === '2') {
@@ -385,30 +727,48 @@ class App {
         });
     }
 
+    toggleRecording() {
+        if (!this.recorder.isRecording) {
+            this.recorder.start();
+        } else {
+            this.recorder.stop();
+        }
+    }
+
+    updateVolumeTrackVisual(val) {
+        const pct = Math.max(0, Math.min(100, Math.round(val * 100)));
+        this.volumeSlider.style.background = `linear-gradient(to right, #ffffff 0%, #ffffff ${pct}%, rgba(255, 255, 255, 0.26) ${pct}%, rgba(255, 255, 255, 0.26) 100%)`;
+    }
+
+    updateRepeatButtonUI(mode) {
+        this.btnRepeat.classList.add('active');
+        this.btnRepeat.classList.toggle('repeat-one', mode === 'one');
+        this.btnRepeat.title = mode === 'one' ? 'Повтор поточного треку' : 'Повтор плейлиста по колу';
+    }
+
+    updateShuffleButtonUI(isShuffle) {
+        this.btnShuffle.classList.toggle('active', Boolean(isShuffle));
+    }
+
     showTapFeedback(isPlaying) {
         if (!this.tapFeedback) return;
         if (this.tapPlaySvg) this.tapPlaySvg.style.display = isPlaying ? 'block' : 'none';
         if (this.tapPauseSvg) this.tapPauseSvg.style.display = isPlaying ? 'none' : 'block';
 
         this.tapFeedback.classList.remove('show');
-        // Force reflow
         void this.tapFeedback.offsetWidth;
         this.tapFeedback.classList.add('show');
 
         clearTimeout(this.tapFeedbackTimer);
         this.tapFeedbackTimer = setTimeout(() => {
             this.tapFeedback.classList.remove('show');
-        }, 450);
+        }, 420);
     }
 
     updateSceneDropdownActive(mode) {
         if (!this.sceneOptItems) return;
         this.sceneOptItems.forEach(item => {
-            if (item.dataset.mode === mode) {
-                item.classList.add('active');
-            } else {
-                item.classList.remove('active');
-            }
+            item.classList.toggle('active', item.dataset.mode === mode);
         });
     }
 
@@ -431,26 +791,24 @@ class App {
                 <div class="playlist-item-left">
                     <span class="playlist-item-index">${idx + 1}</span>
                     <div class="playlist-item-meta">
-                        <span class="playlist-item-title">${track.title}</span>
-                        <span class="playlist-item-artist">${track.artist || 'Audio Track'}</span>
+                        <span class="playlist-item-title">${this.escapeHtml(track.title)}</span>
+                        <span class="playlist-item-artist">${this.escapeHtml(track.artist || 'НАСОЛОДА')}</span>
                     </div>
                 </div>
                 <div class="playlist-item-right">
                     <span class="playlist-item-dur">${track.duration ? this.formatTime(track.duration) : '--:--'}</span>
-                    <button class="playlist-item-del-btn" title="Видалити з плейлиста" data-index="${idx}">
+                    <button class="playlist-item-del-btn" type="button" title="Видалити з плейлиста" data-index="${idx}">
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 6L6 18M6 6l12 12"/></svg>
                     </button>
                 </div>
             `;
 
-            // Click row to play
             item.addEventListener('click', (e) => {
                 if (e.target.closest('.playlist-item-del-btn')) return;
-                this.audio.loadTrack(idx).then(() => this.audio.play());
-                this.playlistDropdown.classList.remove('open');
+                this.audio.switchToTrack(idx, true);
+                this.closeAllSheets();
             });
 
-            // Delete track button
             const delBtn = item.querySelector('.playlist-item-del-btn');
             if (delBtn) {
                 delBtn.addEventListener('click', (e) => {
@@ -467,41 +825,60 @@ class App {
         });
     }
 
+    escapeHtml(str) {
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
     formatTime(sec) {
-        if (!sec || isNaN(sec)) return '00:00';
+        if (!sec || isNaN(sec)) return '0:00';
         const m = Math.floor(sec / 60);
         const s = Math.floor(sec % 60);
-        return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+        return `${m}:${String(s).padStart(2, '0')}`;
     }
 
     showToast(msg) {
+        if (this.isUiHidden) return;
         this.toast.textContent = msg;
         this.toast.classList.add('show');
         clearTimeout(this.toastTimer);
         this.toastTimer = setTimeout(() => {
             this.toast.classList.remove('show');
-        }, 2500);
+        }, 2300);
     }
 
     animate() {
         requestAnimationFrame(this.animate);
 
+        // Save mobile battery & keep background audio alive when screen is off / tab hidden
+        if (this.isPageHidden && !this.recorder.isRecording) {
+            return;
+        }
+
         // Update Audio Analysis
         this.audio.update();
 
-        // Update Beat Meters in HUD
-        if (this.meterBass) {
-            this.meterBass.style.height = `${Math.max(3, this.audio.bassEnergy * 18)}px`;
-            this.meterMid.style.height = `${Math.max(3, this.audio.midEnergy * 18)}px`;
-            this.meterHigh.style.height = `${Math.max(3, this.audio.highEnergy * 18)}px`;
+        // Animate equalizer icon inside dock when UI is visible
+        if (!this.isUiHidden && this.meterBass) {
+            const idle = this.audio.isPlaying ? 0 : 1;
+            this.meterBass.style.height = `${idle ? 8 : Math.max(5, Math.min(18, 5 + this.audio.bassEnergy * 15))}px`;
+            this.meterMid.style.height = `${idle ? 13 : Math.max(5, Math.min(18, 6 + this.audio.midEnergy * 15))}px`;
+            this.meterHigh.style.height = `${idle ? 17 : Math.max(5, Math.min(18, 5 + this.audio.highEnergy * 16))}px`;
         }
 
         // Render 3D Scene
         this.scene.render();
+
+        // Synchronously capture opaque sRGB composited frame during video recording
+        if (this.recorder.isRecording) {
+            this.recorder.captureFrame();
+        }
     }
 }
 
-// Start application on DOMContentLoaded
 window.addEventListener('DOMContentLoaded', () => {
     window.app = new App();
 });
