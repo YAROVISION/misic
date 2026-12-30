@@ -334,6 +334,18 @@ export class AudioManager {
     initDemoTracks() {
         this.playlist = [
             {
+                id: 'track-lynnic-maze',
+                title: 'Maze Of Memories',
+                artist: 'Lynnic ft. Itsarius',
+                url: 'audio/Lynnic Maze Of Memories Ft Itsarius.mp3'
+            },
+            {
+                id: 'track-reflekt-need-to-feel-loved',
+                title: 'Need To Feel Loved',
+                artist: 'Reflekt (Adam K)',
+                url: 'audio/Reflekt Need To Feel Loved (Adam K.mp3'
+            },
+            {
                 id: 'track-dj-vtch',
                 title: 'Король Своєї Долі',
                 artist: 'Dj Vtch',
