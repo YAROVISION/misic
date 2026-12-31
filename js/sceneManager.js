@@ -34,7 +34,7 @@ export class SceneManager {
         // Mobile detection for GPU / DPR / particle budget optimization
         this.isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || window.innerWidth <= 768;
 
-        // RGB Dancer WebGL state (single hardware H.264 silhouette + GPU ring buffer)
+        // RGB Dancer WebGL state (single hardware H.264 silhouette + GPU ring buffer + Gemini neon motion-synced wave bg)
         this.dancerVideo = null;
         this.dancerVideoTex = null;
         this.dancerCopyScene = null;
@@ -53,6 +53,26 @@ export class SceneManager {
         this.dancerKickDir = 1;
         this.dancerQuad = null;
         this.dancerQuadMat = null;
+
+        // Live 24x16 silhouette motion tracker (drives Gemini neon background waves in sync with dancer's movements)
+        this.dancerTrackCanvas = null;
+        this.dancerTrackCtx = null;
+        this.dancerPrevLuma = null;
+        this.dancerRawCenterX = 0.5;
+        this.dancerRawCenterY = 0.5;
+        this.dancerCenterX = 0.5;
+        this.dancerCenterY = 0.5;
+        this.dancerPrevCenterX = 0.5;
+        this.dancerPrevCenterY = 0.5;
+        this.dancerRawSwayX = 0;
+        this.dancerRawSwayY = 0;
+        this.dancerSwayX = 0;
+        this.dancerSwayY = 0;
+        this.dancerRawMotion = 0;
+        this.dancerMotionSmooth = 0;
+        this.dancerWavePhase = 0;
+        this.dancerSwayAccumX = 0;
+        this.dancerSwayAccumY = 0;
 
         // Three.js Core
         this.renderer = null;
@@ -819,81 +839,12 @@ export class SceneManager {
     }
 
     /* =========================================================================
-       SCENE 6: RGB DANCER (WebGL GPU Ring-Buffer Shader + Cosmic Stage)
-       Single hardware-decoded H.264 silhouette mask -> 60 FPS on iOS & Desktop,
-       zero CSS filter/mix-blend-mode Safari bugs, recordable by VideoRecorder.
+       SCENE 6: RGB DANCER + GEMINI NEON HALFTONE WAVE BACKGROUND
+       Single hardware-decoded H.264 silhouette mask + GPU ring buffer +
+       real-time dancer motion tracking driving bright neon Gemini silk &
+       angled hexagonal RGB phosphor waves in sync with the dancer's movements.
        ========================================================================= */
     buildDancerScene() {
-        const starCount = this.isMobile ? 2600 : 7500;
-        const starGeo = new THREE.BufferGeometry();
-        const starPos = new Float32Array(starCount * 3);
-        const starCol = new Float32Array(starCount * 3);
-
-        const rgbStagePalette = [
-            new THREE.Color('#ff1e56'), // Neon Red
-            new THREE.Color('#00ff66'), // Neon Green
-            new THREE.Color('#2979ff'), // Electric Blue
-            new THREE.Color('#00f0ff'), // Cyan Accent
-            new THREE.Color('#ffffff')  // Star White
-        ];
-
-        for (let i = 0; i < starCount; i++) {
-            const rad = 220 + Math.pow(Math.random(), 1.2) * 1250;
-            const theta = Math.random() * Math.PI * 2;
-            const phi = Math.acos(2 * Math.random() - 1);
-
-            starPos[i * 3] = rad * Math.sin(phi) * Math.cos(theta);
-            starPos[i * 3 + 1] = rad * Math.sin(phi) * Math.sin(theta);
-            starPos[i * 3 + 2] = rad * Math.cos(phi) - 180;
-
-            const c = rgbStagePalette[Math.floor(Math.random() * rgbStagePalette.length)].clone();
-            if (Math.random() < 0.3) c.lerp(new THREE.Color('#ffffff'), 0.45);
-            starCol[i * 3] = c.r;
-            starCol[i * 3 + 1] = c.g;
-            starCol[i * 3 + 2] = c.b;
-        }
-
-        starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
-        starGeo.setAttribute('color', new THREE.BufferAttribute(starCol, 3));
-
-        const starMat = new THREE.PointsMaterial({
-            size: this.isMobile ? 5.0 : 4.2,
-            map: this.createCircleTexture(),
-            vertexColors: true,
-            transparent: true,
-            opacity: 0.65,
-            blending: THREE.AdditiveBlending,
-            depthWrite: false
-        });
-
-        this.dancerStars = new THREE.Points(starGeo, starMat);
-        this.dancerGroup.add(this.dancerStars);
-
-        // Subtle audio-reactive RGB halo rings behind the dancer silhouette
-        const createAuraRing = (innerR, outerR, colorHex, opacity) => {
-            const geo = new THREE.RingGeometry(innerR, outerR, this.isMobile ? 64 : 96);
-            const mat = new THREE.MeshBasicMaterial({
-                color: new THREE.Color(colorHex),
-                side: THREE.DoubleSide,
-                transparent: true,
-                opacity,
-                blending: THREE.AdditiveBlending,
-                depthWrite: false
-            });
-            return new THREE.Mesh(geo, mat);
-        };
-
-        this.dancerHaloRed = createAuraRing(210, 214, '#ff1e56', 0.26);
-        this.dancerHaloGreen = createAuraRing(248, 252, '#00ff66', 0.2);
-        this.dancerHaloBlue = createAuraRing(286, 290, '#2979ff', 0.22);
-        this.dancerHaloRed.position.z = -120;
-        this.dancerHaloGreen.position.z = -140;
-        this.dancerHaloBlue.position.z = -160;
-
-        this.dancerGroup.add(this.dancerHaloRed);
-        this.dancerGroup.add(this.dancerHaloGreen);
-        this.dancerGroup.add(this.dancerHaloBlue);
-
         // GPU Ring Buffer for time-staggered RGB trails (0ms Green, ~84ms Red, ~168ms Blue)
         const rtW = this.isMobile ? 480 : 720;
         const rtH = this.isMobile ? 320 : 480;
@@ -909,7 +860,7 @@ export class SceneManager {
             }));
         }
 
-        // Full-viewport RGB Screen-Blend Shader Quad
+        // Unified Full-Viewport Shader: Gemini Vibrant Neon Undulating Halftone Background + RGB Dancer Silhouette
         const dancerVertShader = `
             varying vec2 vUv;
             void main() {
@@ -923,13 +874,101 @@ export class SceneManager {
             uniform sampler2D uTexRed;
             uniform sampler2D uTexBlue;
             uniform float uReady;
+            uniform float uTime;
+            uniform float uWavePhase;
+            uniform vec2 uResolution;
             uniform float uScreenAspect;
             uniform float uVideoAspect;
             uniform float uScale;
             uniform vec2 uOffsetGreen;
             uniform vec2 uOffsetRed;
             uniform vec2 uOffsetBlue;
+            uniform vec2 uDancerCenter;
+            uniform vec2 uDancerSway;
+            uniform vec2 uDancerSwayAccum;
+            uniform float uDancerMotion;
+            uniform float uBass;
+            uniform float uMid;
+            uniform float uBeatKick;
             varying vec2 vUv;
+
+            // --- Fast 3D Simplex Noise (GPU port of _in_box/gemini SimplexNoise) ---
+            vec4 permute(vec4 x) { return mod(((x * 34.0) + 1.0) * x, 289.0); }
+            vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
+
+            float snoise(vec3 v) {
+                const vec2 C = vec2(1.0 / 6.0, 1.0 / 3.0);
+                const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
+
+                vec3 i  = floor(v + dot(v, C.yyy));
+                vec3 x0 = v - i + dot(i, C.xxx);
+
+                vec3 g = step(x0.yzx, x0.xyz);
+                vec3 l = 1.0 - g;
+                vec3 i1 = min(g.xyz, l.zxy);
+                vec3 i2 = max(g.xyz, l.zxy);
+
+                vec3 x1 = x0 - i1 + C.xxx;
+                vec3 x2 = x0 - i2 + C.yyy;
+                vec3 x3 = x0 - D.yyy;
+
+                i = mod(i, 289.0);
+                vec4 p = permute(permute(permute(
+                    i.z + vec4(0.0, i1.z, i2.z, 1.0))
+                  + i.y + vec4(0.0, i1.y, i2.y, 1.0))
+                  + i.x + vec4(0.0, i1.x, i2.x, 1.0));
+
+                float n_ = 1.0 / 7.0;
+                vec3 ns = n_ * D.wyz - D.xzx;
+
+                vec4 j = p - 49.0 * floor(p * ns.z * ns.z);
+                vec4 x_ = floor(j * ns.z);
+                vec4 y_ = floor(j - 7.0 * x_);
+
+                vec4 x = x_ * ns.x + ns.yyyy;
+                vec4 y = y_ * ns.x + ns.yyyy;
+                vec4 h = 1.0 - abs(x) - abs(y);
+
+                vec4 b0 = vec4(x.xy, y.xy);
+                vec4 b1 = vec4(x.zw, y.zw);
+
+                vec4 s0 = floor(b0) * 2.0 + 1.0;
+                vec4 s1 = floor(b1) * 2.0 + 1.0;
+                vec4 sh = -step(h, vec4(0.0));
+
+                vec4 a0 = b0.xzyw + s0.xzyw * sh.xxyy;
+                vec4 a1 = b1.xzyw + s1.xzyw * sh.zzww;
+
+                vec3 p0 = vec3(a0.xy, h.x);
+                vec3 p1 = vec3(a0.zw, h.y);
+                vec3 p2 = vec3(a1.xy, h.z);
+                vec3 p3 = vec3(a1.zw, h.w);
+
+                vec4 norm = taylorInvSqrt(vec4(dot(p0, p0), dot(p1, p1), dot(p2, p2), dot(p3, p3)));
+                p0 *= norm.x; p1 *= norm.y; p2 *= norm.z; p3 *= norm.w;
+
+                vec4 m = max(0.6 - vec4(dot(x0, x0), dot(x1, x1), dot(x2, x2), dot(x3, x3)), 0.0);
+                m = m * m;
+                return 42.0 * dot(m * m, vec4(dot(p0, x0), dot(p1, x1), dot(p2, x2), dot(p3, x3)));
+            }
+
+            // Bright vivid multi-colored neon rainbow palette
+            vec3 neonPalette(float t) {
+                vec3 col = 0.54 + 0.48 * cos(6.2831853 * (t + vec3(0.00, 0.33, 0.67)));
+                float luma = dot(col, vec3(0.299, 0.587, 0.114));
+                return clamp(mix(vec3(luma), col, 1.55), 0.0, 1.0);
+            }
+
+            vec3 screenBlend(vec3 base, vec3 top) {
+                return 1.0 - (1.0 - clamp(base, 0.0, 1.0)) * (1.0 - clamp(top, 0.0, 1.0));
+            }
+
+            // Replaces achromatic white overlap (min R/G/B) with a vivid saturated jewel tone (zero white)
+            vec3 replaceWhiteWithJewel(vec3 c, vec3 jewelTint) {
+                float lo = min(c.r, min(c.g, c.b));
+                vec3 pureChroma = c - vec3(lo);
+                return clamp(pureChroma + jewelTint * lo, 0.0, 1.0);
+            }
 
             float sampleMask(sampler2D tex, vec2 uv) {
                 if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 0.0;
@@ -937,14 +976,90 @@ export class SceneManager {
                 return smoothstep(0.14, 0.72, lum);
             }
 
-            vec3 screenBlend(vec3 base, vec3 top) {
-                return 1.0 - (1.0 - base) * (1.0 - top);
+            float phosphorDot(vec2 d, float radius) {
+                float dist = length(d) / max(0.001, radius);
+                if (dist >= 1.0) return 0.0;
+                return smoothstep(1.0, 0.16, dist) * (0.62 + 0.38 * exp(-dist * dist * 3.4));
+            }
+
+            // Procedural diamond glitter & 4-point star glint field for shiny dancer shimmer
+            float hash21(vec2 p) {
+                p = fract(p * vec2(234.34, 435.345));
+                p += dot(p, p + 34.23);
+                return fract(p.x * p.y);
+            }
+
+            float diamondGlintLayer(vec2 uv, float density, float t) {
+                vec2 gv = fract(uv * density) - 0.5;
+                vec2 id = floor(uv * density);
+                float rnd = hash21(id);
+                float rnd2 = hash21(id + 19.37);
+
+                // Offset glint center randomly inside cell
+                vec2 offset = vec2(rnd - 0.5, rnd2 - 0.5) * 0.58;
+                vec2 d = gv - offset;
+
+                // Twinkling diamond flash pulse (only ~28% of cells flash brightly at any instant)
+                float speed = 2.6 + rnd * 4.4;
+                float pulse = pow(0.5 + 0.5 * sin(t * speed + rnd2 * 6.28318), 10.0);
+                float activeCell = step(0.52, rnd);
+
+                // Crisp pinpoint core + subtle 4-point star cross
+                float core = exp(-dot(d, d) * 42.0);
+                float crossX = exp(-abs(d.x) * 26.0) * exp(-abs(d.y) * 6.0);
+                float crossY = exp(-abs(d.y) * 26.0) * exp(-abs(d.x) * 6.0);
+                float star = core + (crossX + crossY) * 0.45;
+
+                return star * pulse * activeCell;
+            }
+
+            // Evaluate undulating silk field synchronized with dancer's live sway, motion & radial body ripples
+            void sampleSilkField(
+                vec2 normPos,
+                vec2 dancerScreenPos,
+                float t,
+                float localMotion,
+                out float luminance,
+                out vec2 warp,
+                out float spreadFactor,
+                out float iridPhase
+            ) {
+                // Push & sway silk coordinates with the woman's live movement
+                vec2 p = normPos - uDancerSwayAccum * 0.42 - uDancerSway * 0.28;
+
+                // Radial ripple wave radiating outward from the dancer's live center of mass
+                vec2 toDancer = normPos - dancerScreenPos;
+                float distD = length(toDancer);
+                vec2 radialDir = toDancer / max(0.001, distD);
+                float bodyRipple = sin(distD * 10.5 - t * 2.6) * exp(-distD * 1.45) * (0.35 + uDancerMotion * 1.15 + uBass * 0.45);
+
+                float warpAmp = 0.48 + uDancerMotion * 0.36 + uBass * 0.16;
+                float wx0 = snoise(vec3(p * 1.15 + vec2(t * 0.22, -t * 0.18), t * 0.15)) * warpAmp;
+                float wy0 = snoise(vec3(p * 1.15 + vec2(-t * 0.16 + 13.7, t * 0.24), t * 0.15 + 5.2)) * warpAmp;
+                warp = vec2(wx0, wy0) + radialDir * bodyRipple * 0.24 + uDancerSway * 0.22;
+
+                vec2 wp = p + warp;
+
+                // Broad diagonal silk fold + dancer-coupled ripple wave
+                float primaryFold = sin((wp.x * 3.1 + wp.y * 2.4) - t * 0.95 + bodyRipple * 2.4);
+                float secondaryWave = snoise(vec3(wp * 1.65 + vec2(-t * 0.28, t * 0.22), t * 0.18));
+
+                float combined = primaryFold * 0.56 + secondaryWave * 0.44 + bodyRipple * 0.42 + localMotion * 0.55;
+                float normalized = clamp((combined + 0.85) / 1.7, 0.0, 1.0);
+
+                // Smooth S-curve creating bright crests and rich contrasting troughs
+                luminance = normalized * normalized * (3.0 - 2.0 * normalized);
+
+                // Dynamic convergence wave (pulls R/G/B phosphors together on crests, splits on slopes)
+                float convergeWave = snoise(vec3(wp * 1.85 + vec2(7.1, -t * 0.25), t * 0.22));
+                spreadFactor = clamp(0.68 + convergeWave * 0.65 + uDancerMotion * 0.42 + localMotion * 0.5, 0.08, 1.65);
+
+                // Sweeping iridescent rainbow phase across the folds
+                iridPhase = (wp.x * 4.2 - wp.y * 3.4) + secondaryWave * 2.8 + t * 0.85 + bodyRipple * 1.6;
             }
 
             void main() {
-                if (uReady < 0.5) discard;
-
-                // Responsive framing: fills height on desktop, keeps full dancer + RGB trails unclipped on iPhone portrait
+                // 1. Compute Dancer UVs & live silhouette masks first so background reacts directly to her body!
                 float contentSpan = 0.46;
                 float scaleX = uScreenAspect / uVideoAspect;
                 float scaleY = 1.0;
@@ -957,20 +1072,174 @@ export class SceneManager {
                 vec2 centered = (vUv - 0.5) / max(0.5, uScale);
                 vec2 baseUv = vec2(centered.x * scaleX, centered.y * scaleY) + 0.5;
 
-                float mG = sampleMask(uTexGreen, baseUv - uOffsetGreen);
-                float mR = sampleMask(uTexRed,   baseUv - uOffsetRed);
-                float mB = sampleMask(uTexBlue,  baseUv - uOffsetBlue);
+                float mG = 0.0;
+                float mR = 0.0;
+                float mB = 0.0;
+                float localMotion = 0.0;
+                float bodyAura = 0.0;
 
+                if (uReady > 0.5) {
+                    mG = sampleMask(uTexGreen, baseUv - uOffsetGreen);
+                    mR = sampleMask(uTexRed,   baseUv - uOffsetRed);
+                    mB = sampleMask(uTexBlue,  baseUv - uOffsetBlue);
+
+                    // Measure live motion directly from current vs delayed silhouette frames around this pixel
+                    float mNow = sampleMask(uTexGreen, baseUv);
+                    float mPast = sampleMask(uTexBlue, baseUv);
+                    float ring = 0.045;
+                    float auraNow = (
+                        sampleMask(uTexGreen, baseUv + vec2(ring, 0.0)) +
+                        sampleMask(uTexGreen, baseUv - vec2(ring, 0.0)) +
+                        sampleMask(uTexGreen, baseUv + vec2(0.0, ring)) +
+                        sampleMask(uTexGreen, baseUv - vec2(0.0, ring))
+                    ) * 0.25;
+                    float auraPast = (
+                        sampleMask(uTexBlue, baseUv + vec2(ring, 0.0)) +
+                        sampleMask(uTexBlue, baseUv - vec2(ring, 0.0)) +
+                        sampleMask(uTexBlue, baseUv + vec2(0.0, ring)) +
+                        sampleMask(uTexBlue, baseUv - vec2(0.0, ring))
+                    ) * 0.25;
+
+                    localMotion = clamp(abs(mNow - mPast) * 0.8 + abs(auraNow - auraPast) * 1.4, 0.0, 1.0);
+                    bodyAura = max(max(mG, max(mR, mB)), auraNow * 0.85);
+                }
+
+                // 2. Render Gemini Vibrant Multi-Colored Neon Silk & Angled Hexagonal RGB Halftone Background
+                float minDim = max(1.0, min(uResolution.x, uResolution.y));
+                vec2 fragPx = vUv * uResolution;
+                vec2 normPos = fragPx / minDim;
+
+                // Convert tracked dancer center from video UV to normalized screen space
+                vec2 dancerScreenUv = vec2(
+                    (uDancerCenter.x - 0.5) / max(0.01, scaleX) + 0.5,
+                    (uDancerCenter.y - 0.5) / max(0.01, scaleY) + 0.5
+                );
+                vec2 dancerScreenPos = (dancerScreenUv * uResolution) / minDim;
+
+                float t = uWavePhase;
+                float luminance;
+                vec2 warp;
+                float spreadFactor;
+                float iridPhase;
+                sampleSilkField(normPos, dancerScreenPos, t, localMotion, luminance, warp, spreadFactor, iridPhase);
+
+                // Vibrant multi-colored neon silk sheen underneath the phosphor lattice
+                vec3 silkHueA = neonPalette(iridPhase * 0.14 + t * 0.08);
+                vec3 silkHueB = neonPalette(iridPhase * 0.14 + 0.38 - t * 0.05);
+                vec3 silkTint = mix(silkHueA, silkHueB, 0.45 + 0.45 * sin(iridPhase * 0.65));
+                vec3 deepBase = vec3(0.025, 0.012, 0.065);
+                float silkStrength = pow(luminance, 1.15) * (0.58 + uDancerMotion * 0.28 + uBass * 0.18 + localMotion * 0.25);
+                vec3 bgCol = deepBase + silkTint * silkStrength;
+
+                // Angled (~28 deg) Hexagonal RGB Phosphor Triad Lattice (exact geometry of _in_box/gemini)
+                float spacing = clamp(minDim / 84.0, 9.5, 14.5);
+                float cosA = 0.882333; // cos(0.49)
+                float sinA = 0.470626; // sin(0.49)
+                mat2 rotInv = mat2(cosA, -sinA, sinA, cosA);
+
+                // Apply organic silk flex before mapping to hex grid
+                vec2 centeredPx = fragPx - uResolution * 0.5;
+                vec2 flexedPx = centeredPx - warp * spacing * (1.2 + uDancerMotion * 0.8);
+                vec2 gridCoord = (rotInv * flexedPx) / spacing;
+
+                // Evaluate 2 nearest hex lattice cells so wide RGB splits never clip at cell borders
+                const vec2 hexR = vec2(1.0, 1.7320508);
+                const vec2 hexH = hexR * 0.5;
+                vec2 relA = mod(gridCoord, hexR) - hexH;
+                vec2 relB = mod(gridCoord - hexH, hexR) - hexH;
+
+                float convergencePull = 1.0 - pow(luminance, 2.2) * 0.58;
+                float baseSplitNorm = (0.26 + uDancerMotion * 0.12 + uBeatKick * 0.08) * spreadFactor * convergencePull;
+                float overlapBoost = 1.0 + (1.0 - convergencePull) * 0.34;
+                float dotRadius = (0.27 + luminance * 0.17) * overlapBoost;
+                float baseAlpha = pow(luminance, 0.72) * (0.95 + uDancerMotion * 0.22 + uBass * 0.15);
+
+                // Iridescent tri-chromatic shimmer weights (120-degree offsets)
+                float iridR = 0.78 + 0.34 * sin(iridPhase);
+                float iridG = 0.78 + 0.34 * sin(iridPhase + 2.0944);
+                float iridB = 0.78 + 0.34 * sin(iridPhase + 4.1888);
+
+                vec2 offR = vec2(-0.52, -0.58) * baseSplitNorm;
+                vec2 offG = vec2( 0.68, -0.05) * baseSplitNorm;
+                vec2 offB = vec2(-0.22,  0.62) * baseSplitNorm;
+
+                float dotR = max(phosphorDot(relA - offR, dotRadius), phosphorDot(relB - offR, dotRadius));
+                float dotG = max(phosphorDot(relA - offG, dotRadius), phosphorDot(relB - offG, dotRadius));
+                float dotB = max(phosphorDot(relA - offB, dotRadius), phosphorDot(relB - offB, dotRadius));
+
+                // Super-saturated multi-colored neon phosphor triad hues
+                vec3 pRed   = mix(vec3(1.00, 0.08, 0.44), neonPalette(iridPhase * 0.16 + 0.02), 0.38);
+                vec3 pGreen = mix(vec3(0.06, 1.00, 0.46), neonPalette(iridPhase * 0.16 + 0.35), 0.38);
+                vec3 pBlue  = mix(vec3(0.24, 0.45, 1.00), neonPalette(iridPhase * 0.16 + 0.68), 0.38);
+
+                vec3 triadCol = vec3(0.0);
+                triadCol = screenBlend(triadCol, pRed   * clamp(dotR * baseAlpha * iridR * 1.15, 0.0, 1.0));
+                triadCol = screenBlend(triadCol, pGreen * clamp(dotG * baseAlpha * iridG * 1.15, 0.0, 1.0));
+                triadCol = screenBlend(triadCol, pBlue  * clamp(dotB * baseAlpha * iridB * 1.15, 0.0, 1.0));
+
+                // Keep bright triad overlaps pure saturated neon (no chalky white)
+                vec3 bgJewel = neonPalette(iridPhase * 0.16 + 0.22);
+                triadCol = replaceWhiteWithJewel(triadCol, bgJewel);
+
+                // Screen-blend glowing neon triads over the neon silk fold and preserve rich neon chroma
+                bgCol = replaceWhiteWithJewel(screenBlend(bgCol, triadCol), bgJewel);
+
+                // Subtle macro edge vignette (keeps center electric & luminous)
+                float edgeDist = length((vUv - 0.5) * vec2(1.15, 1.05));
+                float vignette = 1.0 - smoothstep(0.45, 0.98, edgeDist) * 0.48;
+                bgCol *= vignette;
+
+                // 3. Composite Crisp Glowing Diamond Gold Dancer Silhouette (Zero White — Rich Jewel Core & Sparkles)
                 float maxM = max(mG, max(mR, mB));
-                if (maxM < 0.01) discard;
+                vec3 finalCol = bgCol;
 
-                // Exact vivid RGB palette from dance_girl + Screen Blending (R+G+B = Luminous White)
-                vec3 cG = vec3(0.24, 0.96, 0.18) * mG;
-                vec3 cR = vec3(0.98, 0.19, 0.16) * mR;
-                vec3 cB = vec3(0.15, 0.39, 1.00) * mB;
+                // Iridescent Royal Amethyst-Orchid (#C414FF) <-> Molten Liquid Gold (#FFAA00) replaces any white core
+                float jewelShift = 0.5 + 0.5 * sin(baseUv.y * 5.5 - uTime * 1.6 + baseUv.x * 3.0);
+                vec3 coreJewel = mix(vec3(0.77, 0.08, 1.00), vec3(1.00, 0.67, 0.00), jewelShift);
 
-                vec3 col = screenBlend(screenBlend(cG, cR), cB);
-                gl_FragColor = vec4(col, maxM);
+                if (bodyAura > 0.01) {
+                    // Subtle dark contrast rim + golden-cyan luminous outer glow behind the dancer
+                    finalCol *= (1.0 - bodyAura * 0.58);
+                    float outerHalo = clamp(bodyAura - maxM, 0.0, 1.0);
+                    vec3 haloTint = mix(vec3(1.00, 0.78, 0.00), vec3(0.00, 0.94, 1.00), 0.5 + 0.5 * sin(uTime * 1.4 + baseUv.y * 5.0));
+                    finalCol = replaceWhiteWithJewel(
+                        screenBlend(finalCol, haloTint * outerHalo * (0.42 + uBass * 0.32 + uBeatKick * 0.25)),
+                        coreJewel
+                    );
+                }
+
+                if (maxM > 0.01) {
+                    // Diamond Gold Palette: Sparkling Gold (#FFD000) + Hot Ruby Pink (#FF1C8E) + Ice Cyan (#00EEFF)
+                    vec3 cGold = vec3(1.00, 0.82, 0.00) * mG;
+                    vec3 cRuby = vec3(1.00, 0.11, 0.56) * mR;
+                    vec3 cCyan = vec3(0.00, 0.93, 1.00) * mB;
+                    vec3 dancerCol = screenBlend(screenBlend(cGold, cRuby), cCyan);
+
+                    // Replace white core where all 3 layers overlap with luminous Amethyst-Gold jewel gradient
+                    dancerCol = replaceWhiteWithJewel(dancerCol, coreJewel);
+
+                    // Glossy liquid-gold & electric-cyan sheen sweeping diagonally across her silhouette (no white)
+                    float sheenWave = sin(baseUv.x * 11.0 - baseUv.y * 7.5 - uTime * 2.6 + uDancerSway.x * 3.2);
+                    float gloss = pow(max(0.0, sheenWave), 4.0) * (0.42 + uBass * 0.35 + uDancerMotion * 0.28);
+                    vec3 glossCol = mix(vec3(1.00, 0.82, 0.00), vec3(0.00, 0.95, 1.00), 0.5 + 0.5 * sin(uTime * 1.9 + baseUv.x * 6.0));
+                    dancerCol = mix(dancerCol, glossCol, clamp(gloss * 0.72 * maxM, 0.0, 0.78));
+
+                    // Two-layer sparkling jewel glitter in Pure Gold, Hot Pink & Electric Cyan (no white)
+                    vec2 glitterUv = baseUv * vec2(uVideoAspect, 1.0);
+                    float glintFine = diamondGlintLayer(glitterUv, 48.0, uTime * 1.15);
+                    float glintStar = diamondGlintLayer(glitterUv + vec2(0.37, 0.19), 22.0, uTime * 0.95);
+                    float edgeBoost = smoothstep(0.08, 0.55, maxM) * (1.28 - 0.52 * smoothstep(0.65, 0.98, maxM));
+                    float sparkleAmt = clamp((glintFine * 0.85 + glintStar * 1.35) * (0.88 + uBass * 0.65 + uDancerMotion * 0.6 + uBeatKick * 0.55) * edgeBoost, 0.0, 1.0);
+
+                    vec3 sparkleTint = mix(vec3(1.00, 0.84, 0.00), vec3(0.00, 0.96, 1.00), clamp(glintStar * 1.1, 0.0, 1.0));
+                    dancerCol = mix(dancerCol, sparkleTint, sparkleAmt * 0.92);
+                    dancerCol = replaceWhiteWithJewel(dancerCol, coreJewel);
+
+                    // Composite vibrant zero-white dancer cleanly over the neon background
+                    finalCol = mix(finalCol, dancerCol, smoothstep(0.04, 0.60, maxM));
+                }
+
+                gl_FragColor = vec4(clamp(finalCol, 0.0, 1.0), 1.0);
             }
         `;
 
@@ -982,17 +1251,26 @@ export class SceneManager {
                 uTexRed: { value: this.dancerRingTargets[0].texture },
                 uTexBlue: { value: this.dancerRingTargets[0].texture },
                 uReady: { value: 0.0 },
+                uTime: { value: 0.0 },
+                uWavePhase: { value: 0.0 },
+                uResolution: { value: new THREE.Vector2(window.innerWidth, window.innerHeight) },
                 uScreenAspect: { value: window.innerWidth / Math.max(1, window.innerHeight) },
                 uVideoAspect: { value: 720 / 480 },
                 uScale: { value: 1.0 },
                 uOffsetGreen: { value: new THREE.Vector2(0, 0) },
                 uOffsetRed: { value: new THREE.Vector2(0, 0) },
-                uOffsetBlue: { value: new THREE.Vector2(0, 0) }
+                uOffsetBlue: { value: new THREE.Vector2(0, 0) },
+                uDancerCenter: { value: new THREE.Vector2(0.5, 0.5) },
+                uDancerSway: { value: new THREE.Vector2(0, 0) },
+                uDancerSwayAccum: { value: new THREE.Vector2(0, 0) },
+                uDancerMotion: { value: 0.0 },
+                uBass: { value: 0.0 },
+                uMid: { value: 0.0 },
+                uBeatKick: { value: 0.0 }
             },
-            transparent: true,
+            transparent: false,
             depthWrite: false,
             depthTest: false,
-            blending: THREE.AdditiveBlending,
             toneMapped: false
         });
 
@@ -1008,11 +1286,14 @@ export class SceneManager {
         const dist = 700;
         const vFovRad = THREE.MathUtils.degToRad(this.camera.fov);
         const visibleH = 2 * Math.tan(vFovRad / 2) * dist;
-        const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+        const w = Math.max(1, window.innerWidth);
+        const h = Math.max(1, window.innerHeight);
+        const aspect = w / h;
         const visibleW = visibleH * aspect;
         this.dancerQuad.scale.set(visibleW, visibleH, 1);
         if (this.dancerQuadMat) {
             this.dancerQuadMat.uniforms.uScreenAspect.value = aspect;
+            this.dancerQuadMat.uniforms.uResolution.value.set(w, h);
         }
     }
 
@@ -1029,6 +1310,13 @@ export class SceneManager {
         this.dancerVideo.addEventListener('error', () => {
             console.warn('RGB Dancer H.264 mask failed to load:', this.dancerVideo.currentSrc);
         });
+
+        // Tiny 24x16 offscreen canvas for ultra-fast (<0.05ms) live dancer motion & sway analysis
+        this.dancerTrackCanvas = document.createElement('canvas');
+        this.dancerTrackCanvas.width = 24;
+        this.dancerTrackCanvas.height = 16;
+        this.dancerTrackCtx = this.dancerTrackCanvas.getContext('2d', { willReadFrequently: true });
+        this.dancerPrevLuma = new Uint8Array(24 * 16);
 
         // Single GPU VideoTexture + Offscreen Copy Scene for Ring Buffer
         this.dancerVideoTex = new THREE.VideoTexture(this.dancerVideo);
@@ -1074,6 +1362,64 @@ export class SceneManager {
         window.addEventListener('touchcancel', () => this.resetDancerTarget(), { passive: true });
     }
 
+    /**
+     * Samples a tiny 24x16 grid of the current silhouette frame to compute the woman's
+     * real-time center-of-mass, sway velocity, and movement energy.
+     */
+    analyzeDancerMotion() {
+        if (!this.dancerTrackCtx || !this.dancerVideo || this.dancerVideo.readyState < 2) return;
+        const tw = 24;
+        const th = 16;
+        try {
+            this.dancerTrackCtx.drawImage(this.dancerVideo, 0, 0, tw, th);
+            const data = this.dancerTrackCtx.getImageData(0, 0, tw, th).data;
+
+            let sumW = 0;
+            let sumX = 0;
+            let sumY = 0;
+            let diffSum = 0;
+            let activeCount = 0;
+
+            for (let y = 0; y < th; y++) {
+                for (let x = 0; x < tw; x++) {
+                    const pIdx = y * tw + x;
+                    const lum = data[pIdx * 4];
+                    const prev = this.dancerPrevLuma[pIdx];
+                    diffSum += Math.abs(lum - prev);
+                    this.dancerPrevLuma[pIdx] = lum;
+
+                    if (lum > 70) {
+                        const w = lum / 255;
+                        sumW += w;
+                        sumX += ((x + 0.5) / tw) * w;
+                        // Flip Y to match WebGL UV coordinates (0 bottom -> 1 top)
+                        sumY += (1.0 - (y + 0.5) / th) * w;
+                        activeCount++;
+                    }
+                }
+            }
+
+            if (sumW > 0.01) {
+                const cx = sumX / sumW;
+                const cy = sumY / sumW;
+                const vx = (cx - this.dancerPrevCenterX) * 26.0;
+                const vy = (cy - this.dancerPrevCenterY) * 26.0;
+
+                this.dancerPrevCenterX = cx;
+                this.dancerPrevCenterY = cy;
+                this.dancerRawCenterX = cx;
+                this.dancerRawCenterY = cy;
+                this.dancerRawSwayX = Math.max(-1.2, Math.min(1.2, vx));
+                this.dancerRawSwayY = Math.max(-1.2, Math.min(1.2, vy));
+            }
+
+            const denom = Math.max(12, activeCount) * 42;
+            this.dancerRawMotion = Math.max(0, Math.min(1.35, diffSum / denom));
+        } catch (_) {
+            // Ignore transient readback issues
+        }
+    }
+
     captureDancerFrame(delta) {
         if (!this.dancerVideo || !this.dancerCopyScene || !this.dancerRingTargets.length) return;
         if (this.dancerVideo.readyState < 2) return;
@@ -1097,6 +1443,7 @@ export class SceneManager {
             this.dancerRingHead = 0;
             this.dancerRingPrimed = true;
             this.dancerCaptureAcc = 0;
+            this.analyzeDancerMotion();
             if (this.dancerQuadMat) {
                 this.dancerQuadMat.uniforms.uReady.value = 1.0;
             }
@@ -1114,6 +1461,9 @@ export class SceneManager {
             this.renderer.setRenderTarget(this.dancerRingTargets[this.dancerRingHead]);
             this.renderer.render(this.dancerCopyScene, this.dancerCopyCamera);
             this.renderer.setRenderTarget(prevTarget);
+
+            // Track live dancer silhouette movement at capture cadence (~24 Hz)
+            this.analyzeDancerMotion();
         }
 
         if (this.dancerQuadMat) {
@@ -1546,7 +1896,7 @@ export class SceneManager {
             this.artworkGroup.rotation.y = this.mouseX * 0.2;
         }
 
-        // 6. RGB DANCER SCENE UPDATE (WebGL GPU Ring-Buffer + Audio-Reactive RGB Split)
+        // 6. RGB DANCER + GEMINI NEON WAVE SCENE UPDATE
         if (this.dancerGroup.visible) {
             // Keep camera cleanly centered in dancer mode (prevents shake drift with controls disabled)
             this.camera.position.x *= 0.82;
@@ -1554,37 +1904,28 @@ export class SceneManager {
             this.camera.position.z = 700;
             this.camera.lookAt(0, 0, 0);
 
-            // Capture current H.264 video silhouette frame into GPU ring buffer
+            // Capture current H.264 video silhouette frame into GPU ring buffer & track live motion
             this.captureDancerFrame(delta);
 
-            if (this.dancerStars) {
-                this.dancerStars.rotation.y += 0.0007 + bass * 0.0025;
-                this.dancerStars.rotation.x += 0.0003;
-                const s = 1.0 + bass * 0.14;
-                this.dancerStars.scale.set(s, s, s);
-            }
+            // Smooth dancer live motion metrics so Gemini neon background undulates in sync with her dance
+            const safeDelta = Math.min(delta, 0.05);
+            this.dancerCenterX += (this.dancerRawCenterX - this.dancerCenterX) * 0.16;
+            this.dancerCenterY += (this.dancerRawCenterY - this.dancerCenterY) * 0.16;
+            this.dancerSwayX += (this.dancerRawSwayX - this.dancerSwayX) * 0.14;
+            this.dancerSwayY += (this.dancerRawSwayY - this.dancerSwayY) * 0.14;
+            this.dancerMotionSmooth += (this.dancerRawMotion - this.dancerMotionSmooth) * 0.18;
 
-            if (this.dancerHaloRed) {
-                const sr = 1.0 + bass * 0.45 + this.dancerBeatKick * 0.22;
-                this.dancerHaloRed.scale.set(sr, sr, 1);
-                this.dancerHaloRed.material.opacity = 0.2 + bass * 0.35 + this.dancerBeatKick * 0.2;
-            }
-            if (this.dancerHaloGreen) {
-                const sg = 1.0 + mid * 0.42 + bass * 0.25;
-                this.dancerHaloGreen.scale.set(sg, sg, 1);
-                this.dancerHaloGreen.material.opacity = 0.16 + mid * 0.32;
-            }
-            if (this.dancerHaloBlue) {
-                const sb = 1.0 + high * 0.48 + bass * 0.2;
-                this.dancerHaloBlue.scale.set(sb, sb, 1);
-                this.dancerHaloBlue.material.opacity = 0.18 + high * 0.32;
-            }
+            // Accumulate wave phase & directional sway directly from her movement cadence
+            this.dancerWavePhase += safeDelta * (0.28 + this.dancerMotionSmooth * 1.75 + bass * 0.5);
+            this.dancerSwayAccumX += this.dancerSwayX * safeDelta * 0.85;
+            this.dancerSwayAccumY += this.dancerSwayY * safeDelta * 0.85;
 
-            // Smooth horizontal parallax (exact analogy to dance_girl) + beat-reactive RGB split in UV space
+            // Smooth horizontal parallax + beat/motion-reactive RGB split in UV space
             this.dancerCurrentX += (this.dancerTargetX - this.dancerCurrentX) * 0.1;
             this.dancerBeatKick *= 0.88;
 
             if (this.dancerQuadMat) {
+                const u = this.dancerQuadMat.uniforms;
                 const maxUvShift = 0.13;
                 const mouseShift = this.dancerCurrentX * maxUvShift;
                 const audioWave = this.audio.isPlaying ? Math.sin(time * 2.0) * (bass * 0.032 + mid * 0.012) : 0;
@@ -1592,10 +1933,19 @@ export class SceneManager {
                 const verticalSplit = this.dancerBeatKick * 0.012;
                 const beatScale = 1.0 + bass * 0.06 + this.dancerBeatKick * 0.045;
 
-                this.dancerQuadMat.uniforms.uScale.value = beatScale;
-                this.dancerQuadMat.uniforms.uOffsetRed.value.set(mouseShift + beatShift, -verticalSplit);
-                this.dancerQuadMat.uniforms.uOffsetGreen.value.set(mouseShift * 0.6 - beatShift * 0.3, 0);
-                this.dancerQuadMat.uniforms.uOffsetBlue.value.set(mouseShift * 0.4 - beatShift * 0.85, verticalSplit);
+                u.uTime.value = time;
+                u.uWavePhase.value = this.dancerWavePhase;
+                u.uScale.value = beatScale;
+                u.uOffsetRed.value.set(mouseShift + beatShift, -verticalSplit);
+                u.uOffsetGreen.value.set(mouseShift * 0.6 - beatShift * 0.3, 0);
+                u.uOffsetBlue.value.set(mouseShift * 0.4 - beatShift * 0.85, verticalSplit);
+                u.uDancerCenter.value.set(this.dancerCenterX, this.dancerCenterY);
+                u.uDancerSway.value.set(this.dancerSwayX, this.dancerSwayY);
+                u.uDancerSwayAccum.value.set(this.dancerSwayAccumX, this.dancerSwayAccumY);
+                u.uDancerMotion.value = this.dancerMotionSmooth;
+                u.uBass.value = bass;
+                u.uMid.value = mid;
+                u.uBeatKick.value = this.dancerBeatKick;
             }
         }
 
