@@ -6,7 +6,7 @@
  */
 
 import { AudioManager } from './audioManager.js';
-import { SceneManager } from './sceneManager.js?v=7';
+import { SceneManager } from './sceneManager.js?v=8';
 import { VideoRecorder } from './recorder.js';
 
 class App {

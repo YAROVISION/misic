@@ -45,8 +45,8 @@ export class SceneManager {
         this.dancerRingHead = 0;
         this.dancerRingPrimed = false;
         this.dancerCaptureAcc = 0;
-        this.dancerCaptureInterval = 0.042; // ~42ms per slot -> Red ~84ms lag, Blue ~168ms lag
-        this.dancerPlaybackRate = 0.75;
+        this.dancerCaptureInterval = 0.056; // ~56ms per slot -> graceful wide Gold/Ruby/Cyan trails at 0.52x tempo
+        this.dancerPlaybackRate = 0.52;
         this.dancerTargetX = 0;
         this.dancerCurrentX = 0;
         this.dancerBeatKick = 0;
@@ -1402,8 +1402,8 @@ export class SceneManager {
             if (sumW > 0.01) {
                 const cx = sumX / sumW;
                 const cy = sumY / sumW;
-                const vx = (cx - this.dancerPrevCenterX) * 26.0;
-                const vy = (cy - this.dancerPrevCenterY) * 26.0;
+                const vx = (cx - this.dancerPrevCenterX) * 32.0;
+                const vy = (cy - this.dancerPrevCenterY) * 32.0;
 
                 this.dancerPrevCenterX = cx;
                 this.dancerPrevCenterY = cy;
@@ -1413,7 +1413,7 @@ export class SceneManager {
                 this.dancerRawSwayY = Math.max(-1.2, Math.min(1.2, vy));
             }
 
-            const denom = Math.max(12, activeCount) * 42;
+            const denom = Math.max(12, activeCount) * 32;
             this.dancerRawMotion = Math.max(0, Math.min(1.35, diffSum / denom));
         } catch (_) {
             // Ignore transient readback issues
