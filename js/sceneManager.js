@@ -97,6 +97,22 @@ export class SceneManager {
         // Camera shake
         this.shakeIntensity = 0;
 
+        // Smooth GPU Crossfade Transition state
+        this.isTransitioning = false;
+        this.transitionFromKey = null;
+        this.transitionToKey = null;
+        this.transitionProgress = 0;
+        this.transitionDuration = 1.15; // seconds for silky cross-dissolve
+        this.transitionFromRT = null;
+        this.transitionToRT = null;
+        this.transitionScene = null;
+        this.transitionCamera = null;
+        this.transitionMat = null;
+        this.transitionFromCamPos = new THREE.Vector3(0, 0, 700);
+        this.transitionFromCamQuat = new THREE.Quaternion();
+        this.transitionToCamPos = new THREE.Vector3(0, 0, 700);
+        this.transitionToCamQuat = new THREE.Quaternion();
+
         // UI callbacks
         this.onSceneSwitch = null;
 
@@ -148,6 +164,7 @@ export class SceneManager {
         this.buildArtworkScene();
         this.buildDancerScene();
         this.initDancerLayer();
+        this.initTransitionCompositor();
 
         // Set initial visibility
         this.showScene('galaxy', false);
@@ -1504,7 +1521,8 @@ export class SceneManager {
     }
 
     ensureDancerPlaying() {
-        if (this.activeSceneKey !== 'dancer' || !this.dancerVideo) return;
+        const dancerInUse = this.activeSceneKey === 'dancer' || this.transitionFromKey === 'dancer';
+        if (!dancerInUse || !this.dancerVideo) return;
         if (this.dancerVideo.paused) {
             this.dancerVideo.muted = true;
             this.dancerVideo.playbackRate = this.dancerPlaybackRate;
@@ -1516,8 +1534,167 @@ export class SceneManager {
         if (!isVisible) {
             this.resetDancerTarget();
             if (this.dancerVideo) this.dancerVideo.pause();
-        } else if (this.activeSceneKey === 'dancer') {
+        } else if (this.activeSceneKey === 'dancer' || this.transitionFromKey === 'dancer') {
             this.ensureDancerPlaying();
+        }
+    }
+
+    /* =========================================================================
+       SMOOTH GPU CROSSFADE COMPOSITOR (Cinematic Dissolve Between All Scenes)
+       ========================================================================= */
+    initTransitionCompositor() {
+        const rtOpts = {
+            minFilter: THREE.LinearFilter,
+            magFilter: THREE.LinearFilter,
+            format: THREE.RGBAFormat,
+            depthBuffer: true,
+            stencilBuffer: false,
+            generateMipmaps: false
+        };
+        const size = this.getTransitionRTSize();
+        this.transitionFromRT = new THREE.WebGLRenderTarget(size.w, size.h, rtOpts);
+        this.transitionToRT = new THREE.WebGLRenderTarget(size.w, size.h, rtOpts);
+
+        const vertShader = `
+            varying vec2 vUv;
+            void main() {
+                vUv = uv;
+                gl_Position = vec4(position.xy, 0.0, 1.0);
+            }
+        `;
+
+        const fragShader = `
+            uniform sampler2D uTexFrom;
+            uniform sampler2D uTexTo;
+            uniform float uProgress;
+            uniform float uFromLinear;
+            uniform float uToLinear;
+            varying vec2 vUv;
+
+            // ACES Filmic approximation matching Three.js ACESFilmicToneMapping (exposure = 1.15)
+            vec3 acesFilm(vec3 x) {
+                x *= 1.15;
+                float a = 2.51;
+                float b = 0.03;
+                float c = 2.43;
+                float d = 0.59;
+                float e = 0.14;
+                return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+            }
+
+            vec3 linearToSrgb(vec3 c) {
+                return mix(c * 12.92, 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+            }
+
+            vec3 decodeSceneColor(vec3 col, float linearWeight) {
+                if (linearWeight < 0.01) return col;
+                vec3 mapped = linearToSrgb(acesFilm(col));
+                return mix(col, mapped, linearWeight);
+            }
+
+            void main() {
+                // Silky cubic S-curve ease-in-out
+                float p = clamp(uProgress, 0.0, 1.0);
+                float ease = p * p * (3.0 - 2.0 * p);
+                float midBell = sin(p * 3.14159265);
+
+                // Subtle cinematic optical zoom-breath: outgoing gently recedes, incoming glides into place
+                vec2 centered = vUv - 0.5;
+                vec2 uvFrom = centered / (1.0 + ease * 0.045) + 0.5;
+                vec2 uvTo   = centered / (1.045 - ease * 0.045) + 0.5;
+
+                vec3 cFrom = decodeSceneColor(texture2D(uTexFrom, clamp(uvFrom, 0.0, 1.0)).rgb, uFromLinear);
+                vec3 cTo   = decodeSceneColor(texture2D(uTexTo,   clamp(uvTo,   0.0, 1.0)).rgb, uToLinear);
+
+                vec3 blended = mix(cFrom, cTo, ease);
+
+                // Delicate neon optical veil at midpoint so hard contrasts melt smoothly
+                float rad = length(centered * vec2(1.15, 1.0));
+                vec3 veilCol = mix(vec3(0.18, 0.05, 0.34), vec3(0.02, 0.24, 0.36), smoothstep(0.0, 0.75, rad));
+                blended = clamp(blended + veilCol * midBell * 0.16 * (1.0 - smoothstep(0.2, 0.95, rad)), 0.0, 1.0);
+
+                gl_FragColor = vec4(blended, 1.0);
+            }
+        `;
+
+        this.transitionMat = new THREE.ShaderMaterial({
+            vertexShader: vertShader,
+            fragmentShader: fragShader,
+            uniforms: {
+                uTexFrom: { value: this.transitionFromRT.texture },
+                uTexTo: { value: this.transitionToRT.texture },
+                uProgress: { value: 0.0 },
+                uFromLinear: { value: 1.0 },
+                uToLinear: { value: 1.0 }
+            },
+            depthWrite: false,
+            depthTest: false,
+            toneMapped: false
+        });
+
+        this.transitionScene = new THREE.Scene();
+        this.transitionCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+        const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.transitionMat);
+        this.transitionScene.add(quad);
+    }
+
+    getTransitionRTSize() {
+        const dpr = Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.25 : 1.75);
+        return {
+            w: Math.max(2, Math.floor(window.innerWidth * dpr)),
+            h: Math.max(2, Math.floor(window.innerHeight * dpr))
+        };
+    }
+
+    getSceneLinearWeight(sceneKey) {
+        if (sceneKey === 'dancer') return 0.0;   // ShaderMaterial already outputs final sRGB
+        if (sceneKey === 'universe') return 0.55; // Mix of raw sRGB nebula dome & linear twinkle stars
+        return 1.0;                              // Standard Three.js linear materials (galaxy, vortex, artwork)
+    }
+
+    getSceneGroup(sceneKey) {
+        switch (sceneKey) {
+            case 'galaxy': return this.galaxyGroup;
+            case 'universe': return this.universeGroup;
+            case 'vortex': return this.vortexGroup;
+            case 'artwork': return this.artworkGroup;
+            case 'dancer': return this.dancerGroup;
+            default: return this.galaxyGroup;
+        }
+    }
+
+    setOnlyGroupVisible(sceneKey) {
+        this.galaxyGroup.visible = sceneKey === 'galaxy';
+        this.universeGroup.visible = sceneKey === 'universe';
+        this.vortexGroup.visible = sceneKey === 'vortex';
+        this.artworkGroup.visible = sceneKey === 'artwork';
+        this.dancerGroup.visible = sceneKey === 'dancer';
+    }
+
+    finishTransition() {
+        const outgoingKey = this.transitionFromKey;
+        const incomingKey = this.transitionToKey || this.activeSceneKey;
+
+        this.isTransitioning = false;
+        this.transitionFromKey = null;
+        this.transitionToKey = null;
+        this.transitionProgress = 0;
+
+        this.setOnlyGroupVisible(incomingKey);
+
+        // Apply final camera & OrbitControls state for the incoming scene
+        this.camera.position.copy(this.transitionToCamPos);
+        this.camera.quaternion.copy(this.transitionToCamQuat);
+        if (incomingKey === 'vortex' || incomingKey === 'dancer') {
+            this.controls.target.set(0, 0, 0);
+            this.controls.enabled = false;
+        } else {
+            this.controls.enabled = true;
+        }
+
+        // Only pause dancer video after fade-out completes so she never freezes mid-dissolve
+        if (outgoingKey === 'dancer' && incomingKey !== 'dancer') {
+            this.deactivateDancerLayer();
         }
     }
 
@@ -1656,48 +1833,92 @@ export class SceneManager {
         }
     }
 
-    showScene(sceneKey, triggerFlash = true) {
-        this.activeSceneKey = sceneKey;
+    showScene(sceneKey, triggerTransition = true) {
+        const prevKey = this.activeSceneKey;
         const idx = this.availableScenes.indexOf(sceneKey);
         if (idx !== -1) this.sceneIndex = idx;
 
-        const isGal = sceneKey === 'galaxy';
-        const isUni = sceneKey === 'universe';
-        const isVor = sceneKey === 'vortex';
-        const isArt = sceneKey === 'artwork';
-        const isDan = sceneKey === 'dancer';
+        // Avoid redundant transition when re-selecting the already active scene
+        if (triggerTransition && prevKey === sceneKey && !this.isTransitioning) {
+            if (this.onSceneSwitch) this.onSceneSwitch(sceneKey);
+            return;
+        }
 
-        this.galaxyGroup.visible = isGal;
-        this.universeGroup.visible = isUni;
-        this.vortexGroup.visible = isVor;
-        this.artworkGroup.visible = isArt;
-        this.dancerGroup.visible = isDan;
+        this.activeSceneKey = sceneKey;
+
+        const isVor = sceneKey === 'vortex';
+        const isDan = sceneKey === 'dancer';
 
         if (isDan) {
             this.activateDancerLayer();
-        } else {
-            this.deactivateDancerLayer();
         }
 
-        if (isVor || isDan) {
-            this.camera.position.set(0, 0, 700);
-            this.controls.target.set(0, 0, 0);
-            if (isVor) {
-                this.vortexGroup.position.set(0, 0, 0);
-                this.vortexGroup.rotation.set(0, 0, 0);
+        const canCrossfade = Boolean(
+            triggerTransition &&
+            prevKey &&
+            prevKey !== sceneKey &&
+            this.transitionFromRT &&
+            this.transitionToRT &&
+            this.transitionMat
+        );
+
+        if (canCrossfade) {
+            // If interrupting an in-progress crossfade, cleanly stop dancer if it was only the old outgoing scene
+            if (this.isTransitioning && this.transitionFromKey === 'dancer' && prevKey !== 'dancer' && !isDan) {
+                this.deactivateDancerLayer();
+            }
+
+            this.transitionFromKey = prevKey;
+            this.transitionToKey = sceneKey;
+            this.transitionProgress = 0;
+            this.isTransitioning = true;
+
+            // Preserve outgoing camera pose so outgoing scene never snaps at t=0
+            this.transitionFromCamPos.copy(this.camera.position);
+            this.transitionFromCamQuat.copy(this.camera.quaternion);
+
+            // Prepare clean incoming camera pose
+            if (isVor || isDan) {
+                this.transitionToCamPos.set(0, 0, 700);
+                this.transitionToCamQuat.identity();
+                if (isVor) {
+                    this.vortexGroup.position.set(0, 0, 0);
+                    this.vortexGroup.rotation.set(0, 0, 0);
+                }
+            } else {
+                this.transitionToCamPos.copy(this.camera.position);
+                this.transitionToCamQuat.copy(this.camera.quaternion);
             }
             this.controls.enabled = false;
-        } else {
-            this.controls.enabled = true;
-        }
 
-        if (triggerFlash) {
-            const overlay = document.getElementById('transitionOverlay');
-            if (overlay) {
-                overlay.classList.add('flash');
-                setTimeout(() => overlay.classList.remove('flash'), 300);
+            this.transitionMat.uniforms.uFromLinear.value = this.getSceneLinearWeight(prevKey);
+            this.transitionMat.uniforms.uToLinear.value = this.getSceneLinearWeight(sceneKey);
+            this.transitionMat.uniforms.uProgress.value = 0.0;
+        } else {
+            // Immediate initial setup (no transition)
+            this.isTransitioning = false;
+            this.transitionFromKey = null;
+            this.transitionToKey = null;
+            this.setOnlyGroupVisible(sceneKey);
+
+            if (!isDan) {
+                this.deactivateDancerLayer();
             }
 
+            if (isVor || isDan) {
+                this.camera.position.set(0, 0, 700);
+                this.controls.target.set(0, 0, 0);
+                if (isVor) {
+                    this.vortexGroup.position.set(0, 0, 0);
+                    this.vortexGroup.rotation.set(0, 0, 0);
+                }
+                this.controls.enabled = false;
+            } else {
+                this.controls.enabled = true;
+            }
+        }
+
+        if (triggerTransition) {
             const badge = document.getElementById('sceneBadge');
             if (badge && !document.body.classList.contains('ui-hidden')) {
                 const names = {
@@ -1710,7 +1931,7 @@ export class SceneManager {
                 badge.textContent = names[sceneKey] || sceneKey.toUpperCase();
                 badge.classList.add('show');
                 clearTimeout(this.sceneBadgeTimer);
-                this.sceneBadgeTimer = setTimeout(() => badge.classList.remove('show'), 2000);
+                this.sceneBadgeTimer = setTimeout(() => badge.classList.remove('show'), 2200);
             }
         }
 
@@ -1727,8 +1948,8 @@ export class SceneManager {
         this.dancerBeatKick = 1.0;
         this.dancerKickDir *= -1;
         this.dropCount++;
-        // If in auto mode and after every 4 heavy drops, trigger scene change
-        if (this.currentMode === 'auto' && this.dropCount % 4 === 0) {
+        // If in auto mode and after every 4 heavy drops, trigger smooth scene change (avoid interrupting active crossfade)
+        if (this.currentMode === 'auto' && !this.isTransitioning && this.dropCount % 4 === 0) {
             this.nextScene();
         }
     }
@@ -1742,39 +1963,16 @@ export class SceneManager {
         this.renderer.setSize(w, h);
         this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.isMobile ? 1.5 : 2));
         this.updateDancerQuadSize();
+
+        if (this.transitionFromRT && this.transitionToRT) {
+            const size = this.getTransitionRTSize();
+            this.transitionFromRT.setSize(size.w, size.h);
+            this.transitionToRT.setSize(size.w, size.h);
+        }
     }
 
-    render() {
-        const delta = this.clock.getDelta();
-        const time = this.clock.getElapsedTime();
-
-        // Smooth mouse parallax
-        this.mouseX += (this.targetMouseX - this.mouseX) * 0.05;
-        this.mouseY += (this.targetMouseY - this.mouseY) * 0.05;
-
-        const bass = this.audio.bassEnergy;
-        const mid = this.audio.midEnergy;
-        const high = this.audio.highEnergy;
-        const energy = this.audio.overallEnergy;
-
-        // Auto-Director scene switcher timer
-        if (this.currentMode === 'auto' && this.audio.isPlaying) {
-            this.autoDirectorTimer += delta;
-            if (this.autoDirectorTimer >= this.sceneDuration) {
-                this.autoDirectorTimer = 0;
-                this.nextScene();
-            }
-        }
-
-        // Camera Shake decay
-        if (this.shakeIntensity > 0.01) {
-            this.camera.position.x += (Math.random() - 0.5) * this.shakeIntensity;
-            this.camera.position.y += (Math.random() - 0.5) * this.shakeIntensity;
-            this.shakeIntensity *= 0.88;
-        }
-
-        // 1. GALAXY SCENE UPDATE
-        if (this.galaxyGroup.visible) {
+    updateSceneByKey(sceneKey, delta, time, bass, mid, high) {
+        if (sceneKey === 'galaxy') {
             const rotSpeed = 0.001 + bass * 0.008;
             this.galaxyStars.rotation.y += rotSpeed;
             this.galaxyStars.rotation.x += rotSpeed * 0.3;
@@ -1797,10 +1995,7 @@ export class SceneManager {
 
             this.galaxyGroup.rotation.x = this.mouseY * 0.25;
             this.galaxyGroup.rotation.y = this.mouseX * 0.25;
-        }
-
-        // 2. UNIVERSE SCENE UPDATE
-        if (this.universeGroup.visible) {
+        } else if (sceneKey === 'universe') {
             if (this.universeBgMat) {
                 this.universeBgMat.uniforms.uTime.value = time;
                 this.universeBgMat.uniforms.uBass.value = bass;
@@ -1812,16 +2007,11 @@ export class SceneManager {
             this.universeStars.rotation.y += 0.0006 + bass * 0.002;
             this.universeGroup.rotation.x = this.mouseY * 0.15;
             this.universeGroup.rotation.y = this.mouseX * 0.15;
-        }
-
-        // 3. VORTEX SCENE UPDATE
-        if (this.vortexGroup.visible) {
-            // Keep strictly centered and independent of mouse
+        } else if (sceneKey === 'vortex') {
             this.vortexGroup.position.set(0, 0, 0);
             this.vortexGroup.rotation.x = 0;
             this.vortexGroup.rotation.y = 0;
 
-            // Animate Multi-Colored Starry Sky
             if (this.vortexStars) {
                 this.vortexStars.rotation.y += 0.0008 + bass * 0.002;
                 this.vortexStars.rotation.x += 0.0004;
@@ -1845,14 +2035,10 @@ export class SceneManager {
                 ring.scale.set(s, s, s);
             }
             this.vortexGroup.rotation.z += 0.004;
-        }
-
-        // 5. ARTWORK SCENE UPDATE (Cosmic Beats Multi-Color Neon)
-        if (this.artworkGroup.visible) {
+        } else if (sceneKey === 'artwork') {
             const artScale = 1.0 + Math.pow(bass, 1.4) * 0.45;
             this.artDisc.scale.set(artScale, artScale, artScale);
 
-            // Multi-colored pulse halos
             if (this.artHaloInner) {
                 const sIn = 1.0 + bass * 0.65;
                 this.artHaloInner.scale.set(sIn, sIn, sIn);
@@ -1869,7 +2055,6 @@ export class SceneManager {
                 this.artHaloOuter.rotation.z += 0.028 + mid * 0.04;
             }
 
-            // 360° Circular Radial Equalizer Bars
             if (this.artRadialBars && this.audio.frequencyData) {
                 const freq = this.audio.frequencyData;
                 const num = this.artRadialBars.length;
@@ -1884,7 +2069,6 @@ export class SceneManager {
                 }
             }
 
-            // Orbiting Multi-Colored Neon Swarm
             if (this.artParticles) {
                 this.artParticles.rotation.z += 0.003 + mid * 0.012;
                 this.artParticles.rotation.x += 0.001;
@@ -1894,20 +2078,9 @@ export class SceneManager {
 
             this.artworkGroup.rotation.x = this.mouseY * 0.2;
             this.artworkGroup.rotation.y = this.mouseX * 0.2;
-        }
-
-        // 6. RGB DANCER + GEMINI NEON WAVE SCENE UPDATE
-        if (this.dancerGroup.visible) {
-            // Keep camera cleanly centered in dancer mode (prevents shake drift with controls disabled)
-            this.camera.position.x *= 0.82;
-            this.camera.position.y *= 0.82;
-            this.camera.position.z = 700;
-            this.camera.lookAt(0, 0, 0);
-
-            // Capture current H.264 video silhouette frame into GPU ring buffer & track live motion
+        } else if (sceneKey === 'dancer') {
             this.captureDancerFrame(delta);
 
-            // Smooth dancer live motion metrics so Gemini neon background undulates in sync with her dance
             const safeDelta = Math.min(delta, 0.05);
             this.dancerCenterX += (this.dancerRawCenterX - this.dancerCenterX) * 0.16;
             this.dancerCenterY += (this.dancerRawCenterY - this.dancerCenterY) * 0.16;
@@ -1915,12 +2088,10 @@ export class SceneManager {
             this.dancerSwayY += (this.dancerRawSwayY - this.dancerSwayY) * 0.14;
             this.dancerMotionSmooth += (this.dancerRawMotion - this.dancerMotionSmooth) * 0.18;
 
-            // Accumulate wave phase & directional sway directly from her movement cadence
             this.dancerWavePhase += safeDelta * (0.28 + this.dancerMotionSmooth * 1.75 + bass * 0.5);
             this.dancerSwayAccumX += this.dancerSwayX * safeDelta * 0.85;
             this.dancerSwayAccumY += this.dancerSwayY * safeDelta * 0.85;
 
-            // Smooth horizontal parallax + beat/motion-reactive RGB split in UV space
             this.dancerCurrentX += (this.dancerTargetX - this.dancerCurrentX) * 0.1;
             this.dancerBeatKick *= 0.88;
 
@@ -1948,6 +2119,89 @@ export class SceneManager {
                 u.uBeatKick.value = this.dancerBeatKick;
             }
         }
+    }
+
+    render() {
+        const delta = this.clock.getDelta();
+        const time = this.clock.getElapsedTime();
+
+        // Smooth mouse parallax
+        this.mouseX += (this.targetMouseX - this.mouseX) * 0.05;
+        this.mouseY += (this.targetMouseY - this.mouseY) * 0.05;
+
+        const bass = this.audio.bassEnergy;
+        const mid = this.audio.midEnergy;
+        const high = this.audio.highEnergy;
+
+        // Auto-Director scene switcher timer (paused while crossfade is running)
+        if (this.currentMode === 'auto' && this.audio.isPlaying && !this.isTransitioning) {
+            this.autoDirectorTimer += delta;
+            if (this.autoDirectorTimer >= this.sceneDuration) {
+                this.autoDirectorTimer = 0;
+                this.nextScene();
+            }
+        }
+
+        // Camera Shake decay
+        if (this.shakeIntensity > 0.01) {
+            if (!this.isTransitioning && this.activeSceneKey !== 'dancer') {
+                this.camera.position.x += (Math.random() - 0.5) * this.shakeIntensity;
+                this.camera.position.y += (Math.random() - 0.5) * this.shakeIntensity;
+            }
+            this.shakeIntensity *= 0.88;
+        }
+
+        // Smooth GPU Crossfade Render Path (renders both outgoing & incoming scenes and blends cleanly)
+        if (this.isTransitioning && this.transitionFromKey && this.transitionToKey) {
+            const safeDelta = Math.min(delta, 0.05);
+            this.transitionProgress = Math.min(1.0, this.transitionProgress + safeDelta / this.transitionDuration);
+
+            // Animate both scenes live during the dissolve
+            this.updateSceneByKey(this.transitionFromKey, delta, time, bass, mid, high);
+            this.updateSceneByKey(this.transitionToKey, delta, time, bass, mid, high);
+
+            // 1. Render outgoing scene into transitionFromRT with its exact camera pose
+            this.setOnlyGroupVisible(this.transitionFromKey);
+            this.camera.position.copy(this.transitionFromCamPos);
+            this.camera.quaternion.copy(this.transitionFromCamQuat);
+            if (this.transitionFromKey === 'dancer' || this.transitionFromKey === 'vortex') {
+                this.camera.position.set(0, 0, 700);
+                this.camera.lookAt(0, 0, 0);
+            }
+            this.renderer.setRenderTarget(this.transitionFromRT);
+            this.renderer.render(this.scene, this.camera);
+
+            // 2. Render incoming scene into transitionToRT with its exact camera pose
+            this.setOnlyGroupVisible(this.transitionToKey);
+            this.camera.position.copy(this.transitionToCamPos);
+            this.camera.quaternion.copy(this.transitionToCamQuat);
+            if (this.transitionToKey === 'dancer' || this.transitionToKey === 'vortex') {
+                this.camera.position.set(0, 0, 700);
+                this.camera.lookAt(0, 0, 0);
+            }
+            this.renderer.setRenderTarget(this.transitionToRT);
+            this.renderer.render(this.scene, this.camera);
+
+            // 3. Composite silky cross-dissolve onto screen framebuffer
+            this.renderer.setRenderTarget(null);
+            this.transitionMat.uniforms.uProgress.value = this.transitionProgress;
+            this.renderer.render(this.transitionScene, this.transitionCamera);
+
+            if (this.transitionProgress >= 1.0) {
+                this.finishTransition();
+            }
+            return;
+        }
+
+        // Standard Single-Scene Render Path (zero extra RT overhead when not transitioning)
+        if (this.activeSceneKey === 'dancer') {
+            this.camera.position.x *= 0.82;
+            this.camera.position.y *= 0.82;
+            this.camera.position.z = 700;
+            this.camera.lookAt(0, 0, 0);
+        }
+
+        this.updateSceneByKey(this.activeSceneKey, delta, time, bass, mid, high);
 
         this.controls.update();
         this.renderer.render(this.scene, this.camera);
