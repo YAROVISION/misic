@@ -68,10 +68,63 @@ canvas {
     outline: none;
 }
 
-.ambient-glow {
+/* Full-Screen RGB Dancer Visual Effect Layer */
+.dancer-layer {
     position: fixed;
     inset: 0;
     z-index: 2;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    overflow: hidden;
+    pointer-events: none;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.45s ease, visibility 0.45s ease;
+}
+
+.dancer-layer.active {
+    opacity: 1;
+    visibility: visible;
+}
+
+.dancer-video-stack {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+}
+
+.dancer-video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    mix-blend-mode: screen;
+    will-change: transform;
+    transform: translate3d(0, 0, 0);
+}
+
+.dancer-video-green {
+    filter: invert(66%) sepia(95%) saturate(547%) hue-rotate(58deg) brightness(101%) contrast(96%);
+    z-index: 2;
+}
+
+.dancer-video-red {
+    filter: invert(34%) sepia(89%) saturate(6196%) hue-rotate(351deg) brightness(114%) contrast(92%);
+    z-index: 3;
+}
+
+.dancer-video-blue {
+    filter: invert(45%) sepia(73%) saturate(7498%) hue-rotate(220deg) brightness(99%) contrast(93%);
+    z-index: 4;
+}
+
+.ambient-glow {
+    position: fixed;
+    inset: 0;
+    z-index: 3;
     pointer-events: none;
     background:
         radial-gradient(circle at 50% 55%, rgba(0, 240, 255, 0.06), transparent 55%),
@@ -1037,6 +1090,16 @@ body.ui-hidden canvas {
     flex-direction: column;
     gap: 8px;
     overflow-y: auto;
+    padding-right: 4px;
+}
+
+.scene-list::-webkit-scrollbar {
+    width: 4px;
+}
+
+.scene-list::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.24);
+    border-radius: 999px;
 }
 
 .scene-opt-item {

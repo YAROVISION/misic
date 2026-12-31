@@ -1,10 +1,11 @@
 /**
  * SCENE MANAGER (THREE.JS 3D MULTI-VISUALIZER ENGINE)
- * Renders multiple audio-reactive 3D scenes:
+ * Renders multiple audio-reactive 3D & video-layered scenes:
  * 1. Galaxy Warp (from galaxy-visualizer)
  * 2. Universe Nebula (from universe-preset)
  * 3. Cyber Sound Vortex
  * 4. Pulsing Center Artwork / Logo
+ * 5. RGB Dancer (from _in_box/dance_girl)
  */
 
 import * as THREE from 'three';
@@ -15,9 +16,9 @@ export class SceneManager {
         this.canvas = canvas;
         this.audio = audioManager;
 
-        this.currentMode = 'auto'; // 'auto' | 'galaxy' | 'universe' | 'vortex' | 'artwork'
+        this.currentMode = 'auto'; // 'auto' | 'galaxy' | 'universe' | 'vortex' | 'artwork' | 'dancer'
         this.activeSceneKey = 'galaxy';
-        this.availableScenes = ['galaxy', 'universe', 'vortex', 'artwork'];
+        this.availableScenes = ['galaxy', 'universe', 'vortex', 'artwork', 'dancer'];
         this.sceneIndex = 0;
 
         // Auto-Director state
@@ -29,6 +30,22 @@ export class SceneManager {
         this.customArtworkTexture = null;
         this.customArtworkSource = null;
         this.artworkFitMode = 'cover'; // 'cover' | 'contain'
+
+        // RGB Dancer state
+        this.dancerLayerEl = null;
+        this.dancerVideos = [];
+        this.dancerGreen = null;
+        this.dancerRed = null;
+        this.dancerBlue = null;
+        this.dancerOffsetBetweenStart = 0.07;
+        this.dancerPlaybackRate = 0.75;
+        this.dancerMaxOffset = Math.min(200, Math.max(70, window.innerWidth * 0.18));
+        this.dancerTargetX = 0;
+        this.dancerCurrentX = 0;
+        this.dancerBeatKick = 0;
+        this.dancerKickDir = 1;
+        this.dancerSyncTimers = [];
+        this.dancerLoadedCount = 0;
 
         // Three.js Core
         this.renderer = null;
@@ -42,6 +59,7 @@ export class SceneManager {
         this.universeGroup = new THREE.Group();
         this.vortexGroup = new THREE.Group();
         this.artworkGroup = new THREE.Group();
+        this.dancerGroup = new THREE.Group();
 
         // Mouse coordinates
         this.mouseX = 0;
@@ -94,12 +112,15 @@ export class SceneManager {
         this.scene.add(this.universeGroup);
         this.scene.add(this.vortexGroup);
         this.scene.add(this.artworkGroup);
+        this.scene.add(this.dancerGroup);
 
         // Build all scene layers
         this.buildGalaxyScene();
         this.buildUniverseScene();
         this.buildVortexScene();
         this.buildArtworkScene();
+        this.buildDancerScene();
+        this.initDancerLayer();
 
         // Set initial visibility
         this.showScene('galaxy', false);
@@ -790,6 +811,230 @@ export class SceneManager {
         this.artworkGroup.add(this.artParticles);
     }
 
+    /* =========================================================================
+       SCENE 6: RGB DANCER (3D Cosmic Stage + RGB Split Video Layers)
+       ========================================================================= */
+    buildDancerScene() {
+        const starCount = 9000;
+        const starGeo = new THREE.BufferGeometry();
+        const starPos = new Float32Array(starCount * 3);
+        const starCol = new Float32Array(starCount * 3);
+
+        const rgbStagePalette = [
+            new THREE.Color('#ff1e56'), // Neon Red
+            new THREE.Color('#00ff66'), // Neon Green
+            new THREE.Color('#2979ff'), // Electric Blue
+            new THREE.Color('#00f0ff'), // Cyan Accent
+            new THREE.Color('#ffffff')  // Star White
+        ];
+
+        for (let i = 0; i < starCount; i++) {
+            const rad = 220 + Math.pow(Math.random(), 1.2) * 1250;
+            const theta = Math.random() * Math.PI * 2;
+            const phi = Math.acos(2 * Math.random() - 1);
+
+            starPos[i * 3] = rad * Math.sin(phi) * Math.cos(theta);
+            starPos[i * 3 + 1] = rad * Math.sin(phi) * Math.sin(theta);
+            starPos[i * 3 + 2] = rad * Math.cos(phi) - 180;
+
+            const c = rgbStagePalette[Math.floor(Math.random() * rgbStagePalette.length)].clone();
+            if (Math.random() < 0.3) c.lerp(new THREE.Color('#ffffff'), 0.45);
+            starCol[i * 3] = c.r;
+            starCol[i * 3 + 1] = c.g;
+            starCol[i * 3 + 2] = c.b;
+        }
+
+        starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+        starGeo.setAttribute('color', new THREE.BufferAttribute(starCol, 3));
+
+        const starMat = new THREE.PointsMaterial({
+            size: 4.2,
+            map: this.createCircleTexture(),
+            vertexColors: true,
+            transparent: true,
+            opacity: 0.68,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false
+        });
+
+        this.dancerStars = new THREE.Points(starGeo, starMat);
+        this.dancerGroup.add(this.dancerStars);
+
+        // Subtle audio-reactive RGB halo rings behind the dancer silhouette
+        const createAuraRing = (innerR, outerR, colorHex, opacity) => {
+            const geo = new THREE.RingGeometry(innerR, outerR, 96);
+            const mat = new THREE.MeshBasicMaterial({
+                color: new THREE.Color(colorHex),
+                side: THREE.DoubleSide,
+                transparent: true,
+                opacity,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false
+            });
+            return new THREE.Mesh(geo, mat);
+        };
+
+        this.dancerHaloRed = createAuraRing(210, 214, '#ff1e56', 0.28);
+        this.dancerHaloGreen = createAuraRing(248, 252, '#00ff66', 0.22);
+        this.dancerHaloBlue = createAuraRing(286, 290, '#2979ff', 0.24);
+        this.dancerHaloRed.position.z = -120;
+        this.dancerHaloGreen.position.z = -140;
+        this.dancerHaloBlue.position.z = -160;
+
+        this.dancerGroup.add(this.dancerHaloRed);
+        this.dancerGroup.add(this.dancerHaloGreen);
+        this.dancerGroup.add(this.dancerHaloBlue);
+    }
+
+    initDancerLayer() {
+        this.dancerLayerEl = document.getElementById('dancer-layer');
+        if (!this.dancerLayerEl) return;
+
+        this.dancerVideos = Array.from(this.dancerLayerEl.querySelectorAll('.dancer-video'));
+        this.dancerGreen = this.dancerLayerEl.querySelector('.dancer-video-green');
+        this.dancerRed = this.dancerLayerEl.querySelector('.dancer-video-red');
+        this.dancerBlue = this.dancerLayerEl.querySelector('.dancer-video-blue');
+
+        const onVideoLoaded = () => {
+            this.dancerLoadedCount++;
+            if (this.dancerLoadedCount >= this.dancerVideos.length) {
+                if (this.activeSceneKey === 'dancer') {
+                    this.syncDancerVideos(true);
+                } else {
+                    this.dancerVideos.forEach((v) => v.pause());
+                }
+            }
+        };
+
+        this.dancerVideos.forEach((v) => {
+            v.muted = true;
+            v.defaultPlaybackRate = this.dancerPlaybackRate;
+            v.playbackRate = this.dancerPlaybackRate;
+            v.addEventListener('error', () => {
+                console.warn('RGB Dancer video failed to load:', v.currentSrc || v.querySelector('source')?.src);
+            });
+            if (v.readyState >= 2) {
+                onVideoLoaded();
+            } else {
+                v.addEventListener('loadeddata', onVideoLoaded, { once: true });
+            }
+        });
+
+        const updateParallaxFromClientX = (clientX) => {
+            const centerX = window.innerWidth / 2;
+            if (centerX <= 0) return;
+            const dx = clientX - centerX;
+            this.dancerTargetX = Math.max(-1, Math.min(1, dx / centerX));
+        };
+
+        window.addEventListener('mousemove', (e) => {
+            updateParallaxFromClientX(e.clientX);
+        }, { passive: true });
+
+        window.addEventListener('touchmove', (e) => {
+            if (this.activeSceneKey !== 'dancer') return;
+            const touch = e.touches && e.touches[0];
+            if (touch) updateParallaxFromClientX(touch.clientX);
+        }, { passive: true });
+
+        window.addEventListener('mouseout', (e) => {
+            if (!e.relatedTarget) this.resetDancerTarget();
+        });
+        window.addEventListener('pointerout', (e) => {
+            if (!e.relatedTarget) this.resetDancerTarget();
+        });
+        window.addEventListener('mouseleave', () => this.resetDancerTarget());
+        window.addEventListener('blur', () => this.resetDancerTarget());
+        window.addEventListener('touchend', () => this.resetDancerTarget(), { passive: true });
+        window.addEventListener('touchcancel', () => this.resetDancerTarget(), { passive: true });
+    }
+
+    clearDancerSyncTimers() {
+        this.dancerSyncTimers.forEach((id) => clearTimeout(id));
+        this.dancerSyncTimers = [];
+    }
+
+    syncDancerVideos(resetToStart = false) {
+        if (!this.dancerVideos.length) return;
+        this.clearDancerSyncTimers();
+
+        const primary = this.dancerVideos[0];
+        const baseTime = (!resetToStart && primary && primary.readyState >= 1) ? primary.currentTime : 0;
+        const duration = primary && primary.duration && isFinite(primary.duration) ? primary.duration : 0;
+
+        this.dancerVideos.forEach((v, i) => {
+            v.muted = true;
+            v.defaultPlaybackRate = this.dancerPlaybackRate;
+            v.playbackRate = this.dancerPlaybackRate;
+            const offset = i * this.dancerOffsetBetweenStart;
+
+            if (v.readyState >= 1) {
+                const targetTime = baseTime + offset;
+                try {
+                    v.currentTime = duration > 0 ? (targetTime % duration) : targetTime;
+                } catch (_) {}
+                if (this.activeSceneKey === 'dancer') {
+                    v.play().catch(() => {});
+                }
+            } else if (this.activeSceneKey === 'dancer') {
+                // Start loading & playing immediately inside user gesture; align phase once metadata arrives
+                v.play().catch(() => {});
+                v.addEventListener('loadeddata', () => {
+                    if (this.activeSceneKey !== 'dancer') return;
+                    v.playbackRate = this.dancerPlaybackRate;
+                    try {
+                        v.currentTime = offset;
+                    } catch (_) {}
+                    v.play().catch(() => {});
+                }, { once: true });
+            }
+        });
+    }
+
+    resetDancerTarget(snap = false) {
+        this.dancerTargetX = 0;
+        if (snap) this.dancerCurrentX = 0;
+        if (this.activeSceneKey === 'dancer') {
+            this.syncDancerVideos(false);
+        }
+    }
+
+    activateDancerLayer() {
+        if (!this.dancerLayerEl) return;
+        this.dancerLayerEl.classList.add('active');
+        this.dancerTargetX = 0;
+        this.dancerCurrentX = 0;
+        this.dancerBeatKick = 0.45;
+        this.syncDancerVideos(true);
+    }
+
+    deactivateDancerLayer() {
+        if (!this.dancerLayerEl) return;
+        this.clearDancerSyncTimers();
+        this.dancerLayerEl.classList.remove('active');
+        this.dancerVideos.forEach((v) => v.pause());
+    }
+
+    ensureDancerPlaying() {
+        if (this.activeSceneKey !== 'dancer' || !this.dancerVideos.length) return;
+        const anyPaused = this.dancerVideos.some((v) => v.paused);
+        if (anyPaused && this.dancerSyncTimers.length === 0) {
+            this.syncDancerVideos(false);
+        }
+    }
+
+    setVisibility(isVisible) {
+        if (!isVisible) {
+            this.resetDancerTarget();
+            if (this.dancerVideos.length) {
+                this.clearDancerSyncTimers();
+                this.dancerVideos.forEach((v) => v.pause());
+            }
+        } else if (this.activeSceneKey === 'dancer') {
+            this.syncDancerVideos(false);
+        }
+    }
+
     /**
      * Load image source with EXIF orientation support and render proportionally
      * onto a high-resolution square canvas (zero stretching for any aspect ratio).
@@ -927,21 +1172,34 @@ export class SceneManager {
 
     showScene(sceneKey, triggerFlash = true) {
         this.activeSceneKey = sceneKey;
+        const idx = this.availableScenes.indexOf(sceneKey);
+        if (idx !== -1) this.sceneIndex = idx;
+
         const isGal = sceneKey === 'galaxy';
         const isUni = sceneKey === 'universe';
         const isVor = sceneKey === 'vortex';
         const isArt = sceneKey === 'artwork';
+        const isDan = sceneKey === 'dancer';
 
         this.galaxyGroup.visible = isGal;
         this.universeGroup.visible = isUni;
         this.vortexGroup.visible = isVor;
         this.artworkGroup.visible = isArt;
+        this.dancerGroup.visible = isDan;
 
-        if (isVor) {
+        if (isDan) {
+            this.activateDancerLayer();
+        } else {
+            this.deactivateDancerLayer();
+        }
+
+        if (isVor || isDan) {
             this.camera.position.set(0, 0, 700);
             this.controls.target.set(0, 0, 0);
-            this.vortexGroup.position.set(0, 0, 0);
-            this.vortexGroup.rotation.set(0, 0, 0);
+            if (isVor) {
+                this.vortexGroup.position.set(0, 0, 0);
+                this.vortexGroup.rotation.set(0, 0, 0);
+            }
             this.controls.enabled = false;
         } else {
             this.controls.enabled = true;
@@ -960,7 +1218,8 @@ export class SceneManager {
                     galaxy: '🌌 GALAXY WARP',
                     universe: '🌠 UNIVERSE NEBULA',
                     vortex: '⚡ CYBER SOUND VORTEX',
-                    artwork: '🖼️ PULSING ARTWORK'
+                    artwork: '🖼️ PULSING ARTWORK',
+                    dancer: '💃 RGB DANCER'
                 };
                 badge.textContent = names[sceneKey] || sceneKey.toUpperCase();
                 badge.classList.add('show');
@@ -979,6 +1238,8 @@ export class SceneManager {
 
     onBeatDrop() {
         this.shakeIntensity = 18.0;
+        this.dancerBeatKick = 1.0;
+        this.dancerKickDir *= -1;
         this.dropCount++;
         // If in auto mode and after every 4 heavy drops, trigger scene change
         if (this.currentMode === 'auto' && this.dropCount % 4 === 0) {
@@ -989,6 +1250,7 @@ export class SceneManager {
     onResize() {
         const w = window.innerWidth;
         const h = window.innerHeight;
+        this.dancerMaxOffset = Math.min(200, Math.max(70, w * 0.18));
         this.camera.aspect = w / h;
         this.camera.updateProjectionMatrix();
         this.renderer.setSize(w, h);
@@ -1145,6 +1407,55 @@ export class SceneManager {
 
             this.artworkGroup.rotation.x = this.mouseY * 0.2;
             this.artworkGroup.rotation.y = this.mouseX * 0.2;
+        }
+
+        // 6. RGB DANCER SCENE UPDATE (Mouse Parallax + Audio-Reactive RGB Split)
+        if (this.dancerGroup.visible) {
+            if (this.dancerStars) {
+                this.dancerStars.rotation.y += 0.0007 + bass * 0.0025;
+                this.dancerStars.rotation.x += 0.0003;
+                const s = 1.0 + bass * 0.14;
+                this.dancerStars.scale.set(s, s, s);
+            }
+
+            if (this.dancerHaloRed) {
+                const sr = 1.0 + bass * 0.45 + this.dancerBeatKick * 0.22;
+                this.dancerHaloRed.scale.set(sr, sr, 1);
+                this.dancerHaloRed.material.opacity = 0.2 + bass * 0.35 + this.dancerBeatKick * 0.2;
+            }
+            if (this.dancerHaloGreen) {
+                const sg = 1.0 + mid * 0.42 + bass * 0.25;
+                this.dancerHaloGreen.scale.set(sg, sg, 1);
+                this.dancerHaloGreen.material.opacity = 0.16 + mid * 0.32;
+            }
+            if (this.dancerHaloBlue) {
+                const sb = 1.0 + high * 0.48 + bass * 0.2;
+                this.dancerHaloBlue.scale.set(sb, sb, 1);
+                this.dancerHaloBlue.material.opacity = 0.18 + high * 0.32;
+            }
+
+            // Smooth horizontal parallax (exact analogy to dance_girl) + beat-reactive RGB chromatic split
+            this.dancerCurrentX += (this.dancerTargetX - this.dancerCurrentX) * 0.1;
+            this.dancerBeatKick *= 0.88;
+
+            const mouseShift = this.dancerCurrentX * this.dancerMaxOffset;
+            const audioWave = this.audio.isPlaying ? Math.sin(time * 2.0) * (bass * 34 + mid * 12) : 0;
+            const beatShift = audioWave + this.dancerKickDir * this.dancerBeatKick * 44;
+            const beatScale = 1.0 + bass * 0.06 + this.dancerBeatKick * 0.045;
+            const verticalSplit = this.dancerBeatKick * 7;
+
+            if (this.dancerRed) {
+                const rx = mouseShift + beatShift;
+                this.dancerRed.style.transform = `translate3d(${rx.toFixed(2)}px, ${(-verticalSplit).toFixed(2)}px, 0) scale(${beatScale.toFixed(4)})`;
+            }
+            if (this.dancerGreen) {
+                const gx = mouseShift * 0.6 - beatShift * 0.3;
+                this.dancerGreen.style.transform = `translate3d(${gx.toFixed(2)}px, 0px, 0) scale(${beatScale.toFixed(4)})`;
+            }
+            if (this.dancerBlue) {
+                const bx = mouseShift * 0.4 - beatShift * 0.85;
+                this.dancerBlue.style.transform = `translate3d(${bx.toFixed(2)}px, ${verticalSplit.toFixed(2)}px, 0) scale(${beatScale.toFixed(4)})`;
+            }
         }
 
         this.controls.update();

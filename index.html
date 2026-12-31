@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="style.css?v=2">
     <script type="importmap">
         {
             "imports": {
@@ -33,6 +33,21 @@
     <!-- Full-Screen 3D Visual Effects Background -->
     <div id="canvas-container">
         <canvas id="canvas"></canvas>
+    </div>
+
+    <!-- Full-Screen RGB Dancer Visual Effect Layer -->
+    <div id="dancer-layer" class="dancer-layer" aria-hidden="true">
+        <div class="dancer-video-stack">
+            <video class="dancer-video dancer-video-green" muted loop playsinline webkit-playsinline preload="auto">
+                <source src="https://alexandrevacassin.fr/codepen/rgb-dancer/dancer-base.webm" type="video/webm">
+            </video>
+            <video class="dancer-video dancer-video-red" muted loop playsinline webkit-playsinline preload="auto">
+                <source src="https://alexandrevacassin.fr/codepen/rgb-dancer/dancer-base.webm" type="video/webm">
+            </video>
+            <video class="dancer-video dancer-video-blue" muted loop playsinline webkit-playsinline preload="auto">
+                <source src="https://alexandrevacassin.fr/codepen/rgb-dancer/dancer-base.webm" type="video/webm">
+            </video>
+        </div>
     </div>
 
     <!-- Subtle Background Ambient Glow -->
@@ -218,6 +233,10 @@
                     <span class="scene-opt-name">Pulsing Artwork</span>
                     <span class="scene-opt-desc">Ваше фото в центрі 3D-еквалайзера</span>
                 </button>
+                <button class="scene-opt-item" data-mode="dancer" type="button">
+                    <span class="scene-opt-name">RGB Dancer</span>
+                    <span class="scene-opt-desc">Неоновий RGB-силует у такт музиці</span>
+                </button>
             </div>
         </div>
 
@@ -267,6 +286,6 @@
     <div id="toast" class="toast">Повідомлення</div>
 
     <!-- Scripts -->
-    <script type="module" src="js/app.js"></script>
+    <script type="module" src="js/app.js?v=3"></script>
 </body>
 </html>

@@ -6,7 +6,7 @@
  */
 
 import { AudioManager } from './audioManager.js';
-import { SceneManager } from './sceneManager.js';
+import { SceneManager } from './sceneManager.js?v=3';
 import { VideoRecorder } from './recorder.js';
 
 class App {
@@ -499,6 +499,7 @@ class App {
         // Auto-unlock audio engine on first user gesture (mobile requirement)
         const unlockHandler = () => {
             if (this.audio) this.audio.unlockAudio();
+            if (this.scene) this.scene.ensureDancerPlaying();
         };
         ['touchstart', 'touchend', 'pointerdown', 'click'].forEach(evt => {
             window.addEventListener(evt, unlockHandler, { once: true, passive: true });
@@ -712,6 +713,7 @@ class App {
         // 12. Mobile Background Visibility Optimization
         document.addEventListener('visibilitychange', () => {
             this.isPageHidden = document.hidden;
+            this.scene.setVisibility(!document.hidden);
             if (!document.hidden) {
                 this.scene.resetClock();
             }
@@ -753,6 +755,8 @@ class App {
                 this.scene.setMode('vortex');
             } else if (e.key === '4') {
                 this.scene.setMode('artwork');
+            } else if (e.key === '5') {
+                this.scene.setMode('dancer');
             } else if (e.key === '0') {
                 this.scene.setMode('auto');
             }
