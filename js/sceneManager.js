@@ -31,21 +31,28 @@ export class SceneManager {
         this.customArtworkSource = null;
         this.artworkFitMode = 'cover'; // 'cover' | 'contain'
 
-        // RGB Dancer state
-        this.dancerLayerEl = null;
-        this.dancerVideos = [];
-        this.dancerGreen = null;
-        this.dancerRed = null;
-        this.dancerBlue = null;
-        this.dancerOffsetBetweenStart = 0.07;
+        // Mobile detection for GPU / DPR / particle budget optimization
+        this.isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || window.innerWidth <= 768;
+
+        // RGB Dancer WebGL state (single hardware H.264 silhouette + GPU ring buffer)
+        this.dancerVideo = null;
+        this.dancerVideoTex = null;
+        this.dancerCopyScene = null;
+        this.dancerCopyCamera = null;
+        this.dancerCopyMat = null;
+        this.dancerRingTargets = [];
+        this.dancerRingSize = 6;
+        this.dancerRingHead = 0;
+        this.dancerRingPrimed = false;
+        this.dancerCaptureAcc = 0;
+        this.dancerCaptureInterval = 0.042; // ~42ms per slot -> Red ~84ms lag, Blue ~168ms lag
         this.dancerPlaybackRate = 0.75;
-        this.dancerMaxOffset = Math.min(200, Math.max(70, window.innerWidth * 0.18));
         this.dancerTargetX = 0;
         this.dancerCurrentX = 0;
         this.dancerBeatKick = 0;
         this.dancerKickDir = 1;
-        this.dancerSyncTimers = [];
-        this.dancerLoadedCount = 0;
+        this.dancerQuad = null;
+        this.dancerQuadMat = null;
 
         // Three.js Core
         this.renderer = null;
@@ -80,12 +87,12 @@ export class SceneManager {
         // Renderer (opaque sRGB buffer prevents premultiplied-alpha color loss in AdditiveBlending recordings)
         this.renderer = new THREE.WebGLRenderer({
             canvas: this.canvas,
-            antialias: true,
+            antialias: !this.isMobile,
             alpha: false,
             powerPreference: 'high-performance'
         });
         this.renderer.setSize(window.innerWidth, window.innerHeight);
-        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.isMobile ? 1.5 : 2));
         this.renderer.outputColorSpace = THREE.SRGBColorSpace;
         this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
         this.renderer.toneMappingExposure = 1.15;
@@ -812,10 +819,12 @@ export class SceneManager {
     }
 
     /* =========================================================================
-       SCENE 6: RGB DANCER (3D Cosmic Stage + RGB Split Video Layers)
+       SCENE 6: RGB DANCER (WebGL GPU Ring-Buffer Shader + Cosmic Stage)
+       Single hardware-decoded H.264 silhouette mask -> 60 FPS on iOS & Desktop,
+       zero CSS filter/mix-blend-mode Safari bugs, recordable by VideoRecorder.
        ========================================================================= */
     buildDancerScene() {
-        const starCount = 9000;
+        const starCount = this.isMobile ? 2600 : 7500;
         const starGeo = new THREE.BufferGeometry();
         const starPos = new Float32Array(starCount * 3);
         const starCol = new Float32Array(starCount * 3);
@@ -848,11 +857,11 @@ export class SceneManager {
         starGeo.setAttribute('color', new THREE.BufferAttribute(starCol, 3));
 
         const starMat = new THREE.PointsMaterial({
-            size: 4.2,
+            size: this.isMobile ? 5.0 : 4.2,
             map: this.createCircleTexture(),
             vertexColors: true,
             transparent: true,
-            opacity: 0.68,
+            opacity: 0.65,
             blending: THREE.AdditiveBlending,
             depthWrite: false
         });
@@ -862,7 +871,7 @@ export class SceneManager {
 
         // Subtle audio-reactive RGB halo rings behind the dancer silhouette
         const createAuraRing = (innerR, outerR, colorHex, opacity) => {
-            const geo = new THREE.RingGeometry(innerR, outerR, 96);
+            const geo = new THREE.RingGeometry(innerR, outerR, this.isMobile ? 64 : 96);
             const mat = new THREE.MeshBasicMaterial({
                 color: new THREE.Color(colorHex),
                 side: THREE.DoubleSide,
@@ -874,9 +883,9 @@ export class SceneManager {
             return new THREE.Mesh(geo, mat);
         };
 
-        this.dancerHaloRed = createAuraRing(210, 214, '#ff1e56', 0.28);
-        this.dancerHaloGreen = createAuraRing(248, 252, '#00ff66', 0.22);
-        this.dancerHaloBlue = createAuraRing(286, 290, '#2979ff', 0.24);
+        this.dancerHaloRed = createAuraRing(210, 214, '#ff1e56', 0.26);
+        this.dancerHaloGreen = createAuraRing(248, 252, '#00ff66', 0.2);
+        this.dancerHaloBlue = createAuraRing(286, 290, '#2979ff', 0.22);
         this.dancerHaloRed.position.z = -120;
         this.dancerHaloGreen.position.z = -140;
         this.dancerHaloBlue.position.z = -160;
@@ -884,41 +893,157 @@ export class SceneManager {
         this.dancerGroup.add(this.dancerHaloRed);
         this.dancerGroup.add(this.dancerHaloGreen);
         this.dancerGroup.add(this.dancerHaloBlue);
+
+        // GPU Ring Buffer for time-staggered RGB trails (0ms Green, ~84ms Red, ~168ms Blue)
+        const rtW = this.isMobile ? 480 : 720;
+        const rtH = this.isMobile ? 320 : 480;
+        this.dancerRingTargets = [];
+        for (let i = 0; i < this.dancerRingSize; i++) {
+            this.dancerRingTargets.push(new THREE.WebGLRenderTarget(rtW, rtH, {
+                minFilter: THREE.LinearFilter,
+                magFilter: THREE.LinearFilter,
+                format: THREE.RGBAFormat,
+                depthBuffer: false,
+                stencilBuffer: false,
+                generateMipmaps: false
+            }));
+        }
+
+        // Full-viewport RGB Screen-Blend Shader Quad
+        const dancerVertShader = `
+            varying vec2 vUv;
+            void main() {
+                vUv = uv;
+                gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            }
+        `;
+
+        const dancerFragShader = `
+            uniform sampler2D uTexGreen;
+            uniform sampler2D uTexRed;
+            uniform sampler2D uTexBlue;
+            uniform float uReady;
+            uniform float uScreenAspect;
+            uniform float uVideoAspect;
+            uniform float uScale;
+            uniform vec2 uOffsetGreen;
+            uniform vec2 uOffsetRed;
+            uniform vec2 uOffsetBlue;
+            varying vec2 vUv;
+
+            float sampleMask(sampler2D tex, vec2 uv) {
+                if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 0.0;
+                float lum = texture2D(tex, uv).r;
+                return smoothstep(0.14, 0.72, lum);
+            }
+
+            vec3 screenBlend(vec3 base, vec3 top) {
+                return 1.0 - (1.0 - base) * (1.0 - top);
+            }
+
+            void main() {
+                if (uReady < 0.5) discard;
+
+                // Responsive framing: fills height on desktop, keeps full dancer + RGB trails unclipped on iPhone portrait
+                float contentSpan = 0.46;
+                float scaleX = uScreenAspect / uVideoAspect;
+                float scaleY = 1.0;
+                if (scaleX < contentSpan) {
+                    float shrink = contentSpan / max(0.01, scaleX);
+                    scaleX = contentSpan;
+                    scaleY = shrink;
+                }
+
+                vec2 centered = (vUv - 0.5) / max(0.5, uScale);
+                vec2 baseUv = vec2(centered.x * scaleX, centered.y * scaleY) + 0.5;
+
+                float mG = sampleMask(uTexGreen, baseUv - uOffsetGreen);
+                float mR = sampleMask(uTexRed,   baseUv - uOffsetRed);
+                float mB = sampleMask(uTexBlue,  baseUv - uOffsetBlue);
+
+                float maxM = max(mG, max(mR, mB));
+                if (maxM < 0.01) discard;
+
+                // Exact vivid RGB palette from dance_girl + Screen Blending (R+G+B = Luminous White)
+                vec3 cG = vec3(0.24, 0.96, 0.18) * mG;
+                vec3 cR = vec3(0.98, 0.19, 0.16) * mR;
+                vec3 cB = vec3(0.15, 0.39, 1.00) * mB;
+
+                vec3 col = screenBlend(screenBlend(cG, cR), cB);
+                gl_FragColor = vec4(col, maxM);
+            }
+        `;
+
+        this.dancerQuadMat = new THREE.ShaderMaterial({
+            vertexShader: dancerVertShader,
+            fragmentShader: dancerFragShader,
+            uniforms: {
+                uTexGreen: { value: this.dancerRingTargets[0].texture },
+                uTexRed: { value: this.dancerRingTargets[0].texture },
+                uTexBlue: { value: this.dancerRingTargets[0].texture },
+                uReady: { value: 0.0 },
+                uScreenAspect: { value: window.innerWidth / Math.max(1, window.innerHeight) },
+                uVideoAspect: { value: 720 / 480 },
+                uScale: { value: 1.0 },
+                uOffsetGreen: { value: new THREE.Vector2(0, 0) },
+                uOffsetRed: { value: new THREE.Vector2(0, 0) },
+                uOffsetBlue: { value: new THREE.Vector2(0, 0) }
+            },
+            transparent: true,
+            depthWrite: false,
+            depthTest: false,
+            blending: THREE.AdditiveBlending,
+            toneMapped: false
+        });
+
+        this.dancerQuad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), this.dancerQuadMat);
+        this.dancerQuad.position.set(0, 0, 0);
+        this.dancerQuad.renderOrder = 10;
+        this.dancerGroup.add(this.dancerQuad);
+        this.updateDancerQuadSize();
+    }
+
+    updateDancerQuadSize() {
+        if (!this.dancerQuad || !this.camera) return;
+        const dist = 700;
+        const vFovRad = THREE.MathUtils.degToRad(this.camera.fov);
+        const visibleH = 2 * Math.tan(vFovRad / 2) * dist;
+        const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+        const visibleW = visibleH * aspect;
+        this.dancerQuad.scale.set(visibleW, visibleH, 1);
+        if (this.dancerQuadMat) {
+            this.dancerQuadMat.uniforms.uScreenAspect.value = aspect;
+        }
     }
 
     initDancerLayer() {
-        this.dancerLayerEl = document.getElementById('dancer-layer');
-        if (!this.dancerLayerEl) return;
+        this.dancerVideo = document.getElementById('dancerMaskVideo');
+        if (!this.dancerVideo) return;
 
-        this.dancerVideos = Array.from(this.dancerLayerEl.querySelectorAll('.dancer-video'));
-        this.dancerGreen = this.dancerLayerEl.querySelector('.dancer-video-green');
-        this.dancerRed = this.dancerLayerEl.querySelector('.dancer-video-red');
-        this.dancerBlue = this.dancerLayerEl.querySelector('.dancer-video-blue');
+        this.dancerVideo.muted = true;
+        this.dancerVideo.loop = true;
+        this.dancerVideo.playsInline = true;
+        this.dancerVideo.defaultPlaybackRate = this.dancerPlaybackRate;
+        this.dancerVideo.playbackRate = this.dancerPlaybackRate;
 
-        const onVideoLoaded = () => {
-            this.dancerLoadedCount++;
-            if (this.dancerLoadedCount >= this.dancerVideos.length) {
-                if (this.activeSceneKey === 'dancer') {
-                    this.syncDancerVideos(true);
-                } else {
-                    this.dancerVideos.forEach((v) => v.pause());
-                }
-            }
-        };
-
-        this.dancerVideos.forEach((v) => {
-            v.muted = true;
-            v.defaultPlaybackRate = this.dancerPlaybackRate;
-            v.playbackRate = this.dancerPlaybackRate;
-            v.addEventListener('error', () => {
-                console.warn('RGB Dancer video failed to load:', v.currentSrc || v.querySelector('source')?.src);
-            });
-            if (v.readyState >= 2) {
-                onVideoLoaded();
-            } else {
-                v.addEventListener('loadeddata', onVideoLoaded, { once: true });
-            }
+        this.dancerVideo.addEventListener('error', () => {
+            console.warn('RGB Dancer H.264 mask failed to load:', this.dancerVideo.currentSrc);
         });
+
+        // Single GPU VideoTexture + Offscreen Copy Scene for Ring Buffer
+        this.dancerVideoTex = new THREE.VideoTexture(this.dancerVideo);
+        this.dancerVideoTex.minFilter = THREE.LinearFilter;
+        this.dancerVideoTex.magFilter = THREE.LinearFilter;
+        this.dancerVideoTex.generateMipmaps = false;
+
+        this.dancerCopyScene = new THREE.Scene();
+        this.dancerCopyCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+        this.dancerCopyMat = new THREE.MeshBasicMaterial({
+            map: this.dancerVideoTex,
+            toneMapped: false
+        });
+        const copyMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.dancerCopyMat);
+        this.dancerCopyScene.add(copyMesh);
 
         const updateParallaxFromClientX = (clientX) => {
             const centerX = window.innerWidth / 2;
@@ -949,89 +1074,100 @@ export class SceneManager {
         window.addEventListener('touchcancel', () => this.resetDancerTarget(), { passive: true });
     }
 
-    clearDancerSyncTimers() {
-        this.dancerSyncTimers.forEach((id) => clearTimeout(id));
-        this.dancerSyncTimers = [];
-    }
+    captureDancerFrame(delta) {
+        if (!this.dancerVideo || !this.dancerCopyScene || !this.dancerRingTargets.length) return;
+        if (this.dancerVideo.readyState < 2) return;
 
-    syncDancerVideos(resetToStart = false) {
-        if (!this.dancerVideos.length) return;
-        this.clearDancerSyncTimers();
+        // Keep video aspect synced once metadata is known
+        if (this.dancerVideo.videoWidth > 0 && this.dancerVideo.videoHeight > 0 && this.dancerQuadMat) {
+            this.dancerQuadMat.uniforms.uVideoAspect.value =
+                this.dancerVideo.videoWidth / this.dancerVideo.videoHeight;
+        }
 
-        const primary = this.dancerVideos[0];
-        const baseTime = (!resetToStart && primary && primary.readyState >= 1) ? primary.currentTime : 0;
-        const duration = primary && primary.duration && isFinite(primary.duration) ? primary.duration : 0;
+        const prevTarget = this.renderer.getRenderTarget();
 
-        this.dancerVideos.forEach((v, i) => {
-            v.muted = true;
-            v.defaultPlaybackRate = this.dancerPlaybackRate;
-            v.playbackRate = this.dancerPlaybackRate;
-            const offset = i * this.dancerOffsetBetweenStart;
-
-            if (v.readyState >= 1) {
-                const targetTime = baseTime + offset;
-                try {
-                    v.currentTime = duration > 0 ? (targetTime % duration) : targetTime;
-                } catch (_) {}
-                if (this.activeSceneKey === 'dancer') {
-                    v.play().catch(() => {});
-                }
-            } else if (this.activeSceneKey === 'dancer') {
-                // Start loading & playing immediately inside user gesture; align phase once metadata arrives
-                v.play().catch(() => {});
-                v.addEventListener('loadeddata', () => {
-                    if (this.activeSceneKey !== 'dancer') return;
-                    v.playbackRate = this.dancerPlaybackRate;
-                    try {
-                        v.currentTime = offset;
-                    } catch (_) {}
-                    v.play().catch(() => {});
-                }, { once: true });
+        if (!this.dancerRingPrimed) {
+            // Prime all ring slots with the first decoded frame so all RGB channels appear immediately
+            this.dancerVideoTex.needsUpdate = true;
+            for (let i = 0; i < this.dancerRingSize; i++) {
+                this.renderer.setRenderTarget(this.dancerRingTargets[i]);
+                this.renderer.render(this.dancerCopyScene, this.dancerCopyCamera);
             }
-        });
+            this.renderer.setRenderTarget(prevTarget);
+            this.dancerRingHead = 0;
+            this.dancerRingPrimed = true;
+            this.dancerCaptureAcc = 0;
+            if (this.dancerQuadMat) {
+                this.dancerQuadMat.uniforms.uReady.value = 1.0;
+            }
+            return;
+        }
+
+        this.dancerCaptureAcc += Math.min(delta, 0.1);
+        if (this.dancerCaptureAcc >= this.dancerCaptureInterval) {
+            this.dancerCaptureAcc = Math.min(
+                this.dancerCaptureAcc - this.dancerCaptureInterval,
+                this.dancerCaptureInterval
+            );
+            this.dancerVideoTex.needsUpdate = true;
+            this.dancerRingHead = (this.dancerRingHead + 1) % this.dancerRingSize;
+            this.renderer.setRenderTarget(this.dancerRingTargets[this.dancerRingHead]);
+            this.renderer.render(this.dancerCopyScene, this.dancerCopyCamera);
+            this.renderer.setRenderTarget(prevTarget);
+        }
+
+        if (this.dancerQuadMat) {
+            const n = this.dancerRingSize;
+            const gIdx = this.dancerRingHead;
+            const rIdx = (this.dancerRingHead - 2 + n) % n;
+            const bIdx = (this.dancerRingHead - 4 + n) % n;
+            this.dancerQuadMat.uniforms.uTexGreen.value = this.dancerRingTargets[gIdx].texture;
+            this.dancerQuadMat.uniforms.uTexRed.value = this.dancerRingTargets[rIdx].texture;
+            this.dancerQuadMat.uniforms.uTexBlue.value = this.dancerRingTargets[bIdx].texture;
+        }
     }
 
     resetDancerTarget(snap = false) {
         this.dancerTargetX = 0;
         if (snap) this.dancerCurrentX = 0;
-        if (this.activeSceneKey === 'dancer') {
-            this.syncDancerVideos(false);
-        }
     }
 
     activateDancerLayer() {
-        if (!this.dancerLayerEl) return;
-        this.dancerLayerEl.classList.add('active');
         this.dancerTargetX = 0;
         this.dancerCurrentX = 0;
         this.dancerBeatKick = 0.45;
-        this.syncDancerVideos(true);
+        this.dancerRingPrimed = false;
+        this.dancerCaptureAcc = 0;
+        this.updateDancerQuadSize();
+        if (this.dancerVideo) {
+            this.dancerVideo.muted = true;
+            this.dancerVideo.defaultPlaybackRate = this.dancerPlaybackRate;
+            this.dancerVideo.playbackRate = this.dancerPlaybackRate;
+            this.dancerVideo.play().catch(() => {});
+        }
     }
 
     deactivateDancerLayer() {
-        if (!this.dancerLayerEl) return;
-        this.clearDancerSyncTimers();
-        this.dancerLayerEl.classList.remove('active');
-        this.dancerVideos.forEach((v) => v.pause());
+        if (this.dancerVideo) {
+            this.dancerVideo.pause();
+        }
     }
 
     ensureDancerPlaying() {
-        if (this.activeSceneKey !== 'dancer' || !this.dancerVideos.length) return;
-        const anyPaused = this.dancerVideos.some((v) => v.paused);
-        if (anyPaused && this.dancerSyncTimers.length === 0) {
-            this.syncDancerVideos(false);
+        if (this.activeSceneKey !== 'dancer' || !this.dancerVideo) return;
+        if (this.dancerVideo.paused) {
+            this.dancerVideo.muted = true;
+            this.dancerVideo.playbackRate = this.dancerPlaybackRate;
+            this.dancerVideo.play().catch(() => {});
         }
     }
 
     setVisibility(isVisible) {
         if (!isVisible) {
             this.resetDancerTarget();
-            if (this.dancerVideos.length) {
-                this.clearDancerSyncTimers();
-                this.dancerVideos.forEach((v) => v.pause());
-            }
+            if (this.dancerVideo) this.dancerVideo.pause();
         } else if (this.activeSceneKey === 'dancer') {
-            this.syncDancerVideos(false);
+            this.ensureDancerPlaying();
         }
     }
 
@@ -1250,11 +1386,12 @@ export class SceneManager {
     onResize() {
         const w = window.innerWidth;
         const h = window.innerHeight;
-        this.dancerMaxOffset = Math.min(200, Math.max(70, w * 0.18));
+        this.isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || w <= 768;
         this.camera.aspect = w / h;
         this.camera.updateProjectionMatrix();
         this.renderer.setSize(w, h);
-        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.isMobile ? 1.5 : 2));
+        this.updateDancerQuadSize();
     }
 
     render() {
@@ -1409,8 +1546,17 @@ export class SceneManager {
             this.artworkGroup.rotation.y = this.mouseX * 0.2;
         }
 
-        // 6. RGB DANCER SCENE UPDATE (Mouse Parallax + Audio-Reactive RGB Split)
+        // 6. RGB DANCER SCENE UPDATE (WebGL GPU Ring-Buffer + Audio-Reactive RGB Split)
         if (this.dancerGroup.visible) {
+            // Keep camera cleanly centered in dancer mode (prevents shake drift with controls disabled)
+            this.camera.position.x *= 0.82;
+            this.camera.position.y *= 0.82;
+            this.camera.position.z = 700;
+            this.camera.lookAt(0, 0, 0);
+
+            // Capture current H.264 video silhouette frame into GPU ring buffer
+            this.captureDancerFrame(delta);
+
             if (this.dancerStars) {
                 this.dancerStars.rotation.y += 0.0007 + bass * 0.0025;
                 this.dancerStars.rotation.x += 0.0003;
@@ -1434,27 +1580,22 @@ export class SceneManager {
                 this.dancerHaloBlue.material.opacity = 0.18 + high * 0.32;
             }
 
-            // Smooth horizontal parallax (exact analogy to dance_girl) + beat-reactive RGB chromatic split
+            // Smooth horizontal parallax (exact analogy to dance_girl) + beat-reactive RGB split in UV space
             this.dancerCurrentX += (this.dancerTargetX - this.dancerCurrentX) * 0.1;
             this.dancerBeatKick *= 0.88;
 
-            const mouseShift = this.dancerCurrentX * this.dancerMaxOffset;
-            const audioWave = this.audio.isPlaying ? Math.sin(time * 2.0) * (bass * 34 + mid * 12) : 0;
-            const beatShift = audioWave + this.dancerKickDir * this.dancerBeatKick * 44;
-            const beatScale = 1.0 + bass * 0.06 + this.dancerBeatKick * 0.045;
-            const verticalSplit = this.dancerBeatKick * 7;
+            if (this.dancerQuadMat) {
+                const maxUvShift = 0.13;
+                const mouseShift = this.dancerCurrentX * maxUvShift;
+                const audioWave = this.audio.isPlaying ? Math.sin(time * 2.0) * (bass * 0.032 + mid * 0.012) : 0;
+                const beatShift = audioWave + this.dancerKickDir * this.dancerBeatKick * 0.04;
+                const verticalSplit = this.dancerBeatKick * 0.012;
+                const beatScale = 1.0 + bass * 0.06 + this.dancerBeatKick * 0.045;
 
-            if (this.dancerRed) {
-                const rx = mouseShift + beatShift;
-                this.dancerRed.style.transform = `translate3d(${rx.toFixed(2)}px, ${(-verticalSplit).toFixed(2)}px, 0) scale(${beatScale.toFixed(4)})`;
-            }
-            if (this.dancerGreen) {
-                const gx = mouseShift * 0.6 - beatShift * 0.3;
-                this.dancerGreen.style.transform = `translate3d(${gx.toFixed(2)}px, 0px, 0) scale(${beatScale.toFixed(4)})`;
-            }
-            if (this.dancerBlue) {
-                const bx = mouseShift * 0.4 - beatShift * 0.85;
-                this.dancerBlue.style.transform = `translate3d(${bx.toFixed(2)}px, ${verticalSplit.toFixed(2)}px, 0) scale(${beatScale.toFixed(4)})`;
+                this.dancerQuadMat.uniforms.uScale.value = beatScale;
+                this.dancerQuadMat.uniforms.uOffsetRed.value.set(mouseShift + beatShift, -verticalSplit);
+                this.dancerQuadMat.uniforms.uOffsetGreen.value.set(mouseShift * 0.6 - beatShift * 0.3, 0);
+                this.dancerQuadMat.uniforms.uOffsetBlue.value.set(mouseShift * 0.4 - beatShift * 0.85, verticalSplit);
             }
         }
 

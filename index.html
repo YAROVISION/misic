@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=2">
+    <link rel="stylesheet" href="style.css?v=4">
     <script type="importmap">
         {
             "imports": {
@@ -35,20 +35,8 @@
         <canvas id="canvas"></canvas>
     </div>
 
-    <!-- Full-Screen RGB Dancer Visual Effect Layer -->
-    <div id="dancer-layer" class="dancer-layer" aria-hidden="true">
-        <div class="dancer-video-stack">
-            <video class="dancer-video dancer-video-green" muted loop playsinline webkit-playsinline preload="auto">
-                <source src="https://alexandrevacassin.fr/codepen/rgb-dancer/dancer-base.webm" type="video/webm">
-            </video>
-            <video class="dancer-video dancer-video-red" muted loop playsinline webkit-playsinline preload="auto">
-                <source src="https://alexandrevacassin.fr/codepen/rgb-dancer/dancer-base.webm" type="video/webm">
-            </video>
-            <video class="dancer-video dancer-video-blue" muted loop playsinline webkit-playsinline preload="auto">
-                <source src="https://alexandrevacassin.fr/codepen/rgb-dancer/dancer-base.webm" type="video/webm">
-            </video>
-        </div>
-    </div>
+    <!-- Single Hardware-Decoded H.264 Silhouette Source for WebGL RGB Dancer -->
+    <video id="dancerMaskVideo" class="dancer-source-video" src="video/dancer-mask.mp4" muted loop playsinline webkit-playsinline preload="auto" aria-hidden="true"></video>
 
     <!-- Subtle Background Ambient Glow -->
     <div class="ambient-glow" id="ambientGlow"></div>
@@ -286,6 +274,6 @@
     <div id="toast" class="toast">Повідомлення</div>
 
     <!-- Scripts -->
-    <script type="module" src="js/app.js?v=3"></script>
+    <script type="module" src="js/app.js?v=4"></script>
 </body>
 </html>

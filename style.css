@@ -68,63 +68,22 @@ canvas {
     outline: none;
 }
 
-/* Full-Screen RGB Dancer Visual Effect Layer */
-.dancer-layer {
+/* Hidden Offscreen Video Source for WebGL RGB Dancer (kept 1x1 non-display:none so iOS Safari decodes frames) */
+.dancer-source-video {
     position: fixed;
-    inset: 0;
-    z-index: 2;
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    overflow: hidden;
+    top: 0;
+    left: 0;
+    width: 1px;
+    height: 1px;
+    opacity: 0.001;
     pointer-events: none;
-    opacity: 0;
-    visibility: hidden;
-    transition: opacity 0.45s ease, visibility 0.45s ease;
-}
-
-.dancer-layer.active {
-    opacity: 1;
-    visibility: visible;
-}
-
-.dancer-video-stack {
-    position: relative;
-    width: 100%;
-    height: 100%;
-    overflow: hidden;
-}
-
-.dancer-video {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    mix-blend-mode: screen;
-    will-change: transform;
-    transform: translate3d(0, 0, 0);
-}
-
-.dancer-video-green {
-    filter: invert(66%) sepia(95%) saturate(547%) hue-rotate(58deg) brightness(101%) contrast(96%);
-    z-index: 2;
-}
-
-.dancer-video-red {
-    filter: invert(34%) sepia(89%) saturate(6196%) hue-rotate(351deg) brightness(114%) contrast(92%);
-    z-index: 3;
-}
-
-.dancer-video-blue {
-    filter: invert(45%) sepia(73%) saturate(7498%) hue-rotate(220deg) brightness(99%) contrast(93%);
-    z-index: 4;
+    z-index: -1;
 }
 
 .ambient-glow {
     position: fixed;
     inset: 0;
-    z-index: 3;
+    z-index: 2;
     pointer-events: none;
     background:
         radial-gradient(circle at 50% 55%, rgba(0, 240, 255, 0.06), transparent 55%),
